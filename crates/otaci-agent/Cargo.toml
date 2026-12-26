@@ -1,0 +1,10 @@
+[package]
+name = "otaci-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded Linux reference OTA agent for OTACI"
+
+[[bin]]
+name = "otaci-agent"
+path = "src/main.rs"

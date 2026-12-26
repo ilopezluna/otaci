@@ -1,0 +1,10 @@
+[package]
+name = "otaci-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OTACI CLI for signing, publishing, and verifying OCI firmware artifacts"
+
+[[bin]]
+name = "otaci"
+path = "src/main.rs"

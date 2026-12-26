@@ -1,0 +1,6 @@
+[package]
+name = "otaci-oci"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal OCI 1.1 HTTP client with Referrers API and tag fallback for OTACI"

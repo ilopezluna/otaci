@@ -1,0 +1,6 @@
+[package]
+name = "otaci-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core OCI firmware artifact types, DSSE PAE, and Ed25519 verification for OTACI"
