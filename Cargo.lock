@@ -1086,6 +1086,17 @@ version = "0.1.0"
 [[package]]
 name = "otaci-cli"
 version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "cucumber",
+ "getrandom 0.2.17",
+ "otaci-core",
+ "otaci-oci",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "otaci-core"

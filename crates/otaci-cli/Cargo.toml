@@ -8,3 +8,21 @@ description = "OTACI CLI for signing, publishing, and verifying OCI firmware art
 [[bin]]
 name = "otaci"
 path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+getrandom = "0.2"
+otaci-core = { path = "../otaci-core" }
+otaci-oci = { path = "../otaci-oci" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[dev-dependencies]
+cucumber = "0.21"
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util"] }
+
+[[test]]
+name = "bdd"
+harness = false
