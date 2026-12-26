@@ -4,3 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Core OCI firmware artifact types, DSSE PAE, and Ed25519 verification for OTACI"
+
+[features]
+default = []
+
+[dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2", default-features = false }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+cucumber = "0.21"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[[test]]
+name = "bdd"
+harness = false
