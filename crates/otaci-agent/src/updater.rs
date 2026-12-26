@@ -1,0 +1,136 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use crate::state::AgentError;
+
+pub trait Updater {
+    fn install(&self, bundle_path: &Path) -> Result<(), AgentError>;
+    fn mark_good(&self) -> Result<(), AgentError>;
+    fn mark_bad(&self) -> Result<(), AgentError>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MockSlots {
+    active_slot: String,
+    pending_slot: Option<String>,
+    last_action: String,
+    installs: u64,
+}
+
+impl Default for MockSlots {
+    fn default() -> Self {
+        Self {
+            active_slot: "slot-a".to_string(),
+            pending_slot: None,
+            last_action: "init".to_string(),
+            installs: 0,
+        }
+    }
+}
+
+/// Local A/B slot simulator for testing and demos.
+pub struct MockUpdater {
+    dir: PathBuf,
+}
+
+impl MockUpdater {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn slots_path(&self) -> PathBuf {
+        self.dir.join("slots.json")
+    }
+
+    fn load_slots(&self) -> Result<MockSlots, AgentError> {
+        let path = self.slots_path();
+        if !path.exists() {
+            return Ok(MockSlots::default());
+        }
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
+    }
+
+    fn save_slots(&self, slots: &MockSlots) -> Result<(), AgentError> {
+        fs::create_dir_all(&self.dir)?;
+        let path = self.slots_path();
+        let tmp = self.dir.join("slots.json.tmp");
+        let mut f = File::create(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(slots)?)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
+impl Updater for MockUpdater {
+    fn install(&self, bundle_path: &Path) -> Result<(), AgentError> {
+        let mut slots = self.load_slots()?;
+        let inactive = if slots.active_slot == "slot-a" {
+            "slot-b"
+        } else {
+            "slot-a"
+        };
+        let slot_dir = self.dir.join(inactive);
+        fs::create_dir_all(&slot_dir)?;
+        fs::copy(bundle_path, slot_dir.join("bundle.bin"))?;
+
+        slots.pending_slot = Some(inactive.to_string());
+        slots.installs += 1;
+        slots.last_action = "install".to_string();
+        self.save_slots(&slots)?;
+        Ok(())
+    }
+
+    fn mark_good(&self) -> Result<(), AgentError> {
+        let mut slots = self.load_slots()?;
+        if let Some(pending) = slots.pending_slot.take() {
+            slots.active_slot = pending;
+        }
+        slots.last_action = "mark_good".to_string();
+        self.save_slots(&slots)?;
+        Ok(())
+    }
+
+    fn mark_bad(&self) -> Result<(), AgentError> {
+        let mut slots = self.load_slots()?;
+        slots.pending_slot = None;
+        slots.last_action = "mark_bad".to_string();
+        self.save_slots(&slots)?;
+        Ok(())
+    }
+}
+
+/// Embedded Linux RAUC A/B updater backend.
+pub struct RaucUpdater;
+
+impl RaucUpdater {
+    fn run(args: &[&str]) -> Result<(), AgentError> {
+        let status = Command::new("rauc").args(args).status()?;
+        if !status.success() {
+            return Err(format!("rauc {} exited with {status}", args.join(" ")).into());
+        }
+        Ok(())
+    }
+}
+
+impl Updater for RaucUpdater {
+    fn install(&self, bundle_path: &Path) -> Result<(), AgentError> {
+        let path_str = bundle_path
+            .to_str()
+            .ok_or("bundle path is not valid UTF-8")?;
+        Self::run(&["install", path_str])
+    }
+
+    fn mark_good(&self) -> Result<(), AgentError> {
+        Self::run(&["status", "mark-good"])
+    }
+
+    fn mark_bad(&self) -> Result<(), AgentError> {
+        Self::run(&["status", "mark-bad"])
+    }
+}

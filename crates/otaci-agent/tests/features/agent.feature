@@ -1,0 +1,48 @@
+Feature: OTACI Embedded Linux Reference OTA Agent
+  As an embedded Linux device running otaci-agent
+  I want to poll an OCI channel, verify signatures and anti-downgrade before download, install into the inactive A/B slot, and confirm or roll back after reboot
+  So that devices stay securely up to date without bricking
+
+  Scenario: Full A/B lifecycle installs update, confirms after reboot, and skips unchanged polls
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring
+    When I run otaci-agent --once
+    Then the agent exits successfully
+    And state.json has a pending update for security version 14
+    And mock updater slot-b contains the firmware bundle and active slot is still "slot-a"
+    When I run otaci-agent --once with healthcheck "true"
+    Then the agent exits successfully
+    And state.json has current security version 14 and no pending update
+    And mock updater active slot is "slot-b" and last action is "mark_good"
+    When I reset the registry blob download counter
+    And I run otaci-agent --once
+    Then the agent exits successfully
+    And zero firmware blobs were downloaded from the registry
+
+  Scenario: Failing healthcheck triggers mark_bad rollback and preserves previous security version
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring at initial security version 13
+    When I run otaci-agent --once
+    Then the agent exits successfully
+    And state.json has a pending update for security version 14
+    When I run otaci-agent --once with healthcheck "false"
+    Then the agent exits with an error
+    And state.json has current security version 13 and no pending update
+    And mock updater active slot is "slot-a" and last action is "mark_bad"
+
+  Scenario: Downgrade release is rejected without invoking updater install
+    Given a mock OCI registry with a signed release v1.3.0 at security version 13 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring at initial security version 14
+    When I run otaci-agent --once
+    Then the agent exits with an error
+    And mock updater has 0 installs
+    And state.json has current security version 14 and no pending update
+
+  Scenario: Tampered firmware blob is rejected without invoking updater install
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring at initial security version 13
+    And the registry corrupts the firmware blob
+    When I run otaci-agent --once
+    Then the agent exits with an error
+    And mock updater has 0 installs
+    And state.json has current security version 13 and no pending update

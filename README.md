@@ -22,6 +22,48 @@ flowchart LR
     REG -->|otaci verify| AUD
 ```
 
+## Quickstart
+
+Run a local OCI 1.1 registry (for example [Zot](https://zotregistry.dev) or `registry:3`) on `localhost:5000`, then build and run the full release → audit → device OTA flow:
+
+```bash
+# 1. Generate an Ed25519 signing keypair and keyring.json
+cargo run -p otaci-cli -- keygen --key-id release-key-2026 --out-dir ./keys
+
+# 2. Sign and push a firmware bundle + mandatory CycloneDX SBOM + DSSE referrer
+cargo run -p otaci-cli -- push localhost:5000/acme/gateway-x1:stable \
+  --plain-http \
+  --firmware ./firmware.raucb \
+  --sbom ./sbom.cdx.json \
+  --key ./keys/release-key-2026.key \
+  --key-id release-key-2026 \
+  --version 1.4.0 \
+  --security-version 14 \
+  --board raspberrypi4-64 \
+  --support-until 2031-12-31 \
+  --security-contact mailto:security@acme-iot.example
+
+# 3. Audit & verify the release (DSSE signature + anti-downgrade + bound SBOM)
+cargo run -p otaci-cli -- verify localhost:5000/acme/gateway-x1:stable \
+  --plain-http \
+  --keyring ./keys/keyring.json
+
+# 4. Inspect targets, support metadata, signatures, SBOMs, and VEX referrers
+cargo run -p otaci-cli -- inspect localhost:5000/acme/gateway-x1:stable \
+  --plain-http --json
+
+# 5. Run the device agent once (installs into inactive mock A/B slot), then again to confirm
+cargo run -p otaci-agent -- \
+  --reference localhost:5000/acme/gateway-x1:stable \
+  --plain-http \
+  --board raspberrypi4-64 \
+  --keyring ./keys/keyring.json \
+  --state-file ./device-state.json \
+  --updater mock \
+  --mock-dir ./mock-slots \
+  --once
+```
+
 ## Specification
 
 See [RFC 0001](spec/rfc-0001.md) for the wire format, OCI artifact layout, DSSE signing model, and EU Cyber Resilience Act (CRA) mapping.

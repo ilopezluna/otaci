@@ -1,0 +1,257 @@
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use common::MockRegistry;
+use cucumber::{World, given, then, when};
+use otaci_core::SigningKey;
+
+static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempWorkspace {
+    dir: PathBuf,
+}
+
+impl TempWorkspace {
+    fn new() -> Self {
+        let id = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "otaci-agent-bdd-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Default, World)]
+struct AgentWorld {
+    registry: Option<MockRegistry>,
+    ws: Option<TempWorkspace>,
+    signing_key: Option<SigningKey>,
+    reference: String,
+    firmware_bytes: Vec<u8>,
+    firmware_digest: String,
+    keyring_path: PathBuf,
+    state_file: PathBuf,
+    mock_dir: PathBuf,
+    last_output: Option<Output>,
+}
+
+impl std::fmt::Debug for AgentWorld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentWorld")
+            .field("reference", &self.reference)
+            .finish()
+    }
+}
+
+impl AgentWorld {
+    fn signing_key(&mut self) -> SigningKey {
+        if let Some(ref k) = self.signing_key {
+            return k.clone();
+        }
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        self.signing_key = Some(sk.clone());
+        sk
+    }
+
+    async fn run_agent(&mut self, healthcheck: Option<&str>) {
+        let addr = self.registry.as_ref().unwrap().addr;
+        let mut args = vec![
+            "--reference".into(),
+            format!("{addr}/{}", self.reference),
+            "--plain-http".into(),
+            "--board".into(),
+            "raspberrypi4-64".into(),
+            "--keyring".into(),
+            self.keyring_path.display().to_string(),
+            "--state-file".into(),
+            self.state_file.display().to_string(),
+            "--updater".into(),
+            "mock".into(),
+            "--mock-dir".into(),
+            self.mock_dir.display().to_string(),
+            "--once".into(),
+        ];
+        if let Some(cmd) = healthcheck {
+            args.push("--healthcheck-cmd".into());
+            args.push(cmd.into());
+        }
+
+        let output = tokio::task::spawn_blocking(move || {
+            let bin = env!("CARGO_BIN_EXE_otaci-agent");
+            Command::new(bin)
+                .args(&args)
+                .output()
+                .expect("failed to execute otaci-agent binary")
+        })
+        .await
+        .unwrap();
+        self.last_output = Some(output);
+    }
+
+    fn read_state(&self) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(&self.state_file).unwrap()).unwrap()
+    }
+
+    fn read_slots(&self) -> serde_json::Value {
+        let path = self.mock_dir.join("slots.json");
+        if !path.exists() {
+            return serde_json::json!({ "active_slot": "slot-a", "installs": 0 });
+        }
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+}
+
+#[given(regex = r#"^a mock OCI registry with a signed release ([^\s]+) at security version (\d+) on "([^"]+)"$"#)]
+async fn seed_registry(w: &mut AgentWorld, version: String, sec_ver: u64, repo_and_tag: String) {
+    let reg = MockRegistry::start().await;
+    let sk = w.signing_key();
+    let (repo, tag) = repo_and_tag.split_once(':').unwrap();
+    let (bytes, digest) = reg.seed_release(repo, tag, &version, sec_ver, &sk, "release-key-2026");
+    w.registry = Some(reg);
+    w.reference = repo_and_tag;
+    w.firmware_bytes = bytes;
+    w.firmware_digest = digest;
+}
+
+#[given("an agent workspace with trusted keyring")]
+fn setup_agent_ws(w: &mut AgentWorld) {
+    setup_agent_ws_with_sec(w, 0);
+}
+
+#[given(regex = r#"^an agent workspace with trusted keyring at initial security version (\d+)$"#)]
+fn setup_agent_ws_with_sec(w: &mut AgentWorld, initial_sec: u64) {
+    let ws = TempWorkspace::new();
+    let keyring_path = ws.dir.join("keyring.json");
+    let state_file = ws.dir.join("state.json");
+    let mock_dir = ws.dir.join("mock-slots");
+
+    let sk = w.signing_key();
+    let mut map = BTreeMap::new();
+    map.insert(
+        "release-key-2026".to_string(),
+        BASE64.encode(sk.verifying_key().to_bytes()),
+    );
+    fs::write(&keyring_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    if initial_sec > 0 {
+        let state = serde_json::json!({
+            "current_digest": null,
+            "current_security_version": initial_sec,
+            "pending_update": null
+        });
+        fs::write(&state_file, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+
+    w.keyring_path = keyring_path;
+    w.state_file = state_file;
+    w.mock_dir = mock_dir;
+    w.ws = Some(ws);
+}
+
+#[given("the registry corrupts the firmware blob")]
+fn corrupt_blob(w: &mut AgentWorld) {
+    let mut st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    let blob = st.blobs.get_mut(&w.firmware_digest).unwrap();
+    blob[0] ^= 0xff;
+}
+
+#[when("I run otaci-agent --once")]
+async fn run_once_default(w: &mut AgentWorld) {
+    w.run_agent(None).await;
+}
+
+#[when(regex = r#"^I run otaci-agent --once with healthcheck "([^"]+)"$"#)]
+async fn run_once_healthcheck(w: &mut AgentWorld, cmd: String) {
+    w.run_agent(Some(&cmd)).await;
+}
+
+#[when("I reset the registry blob download counter")]
+fn reset_blob_counter(w: &mut AgentWorld) {
+    w.registry.as_ref().unwrap().state.lock().unwrap().blob_gets = 0;
+}
+
+#[then("the agent exits successfully")]
+fn assert_agent_ok(w: &mut AgentWorld) {
+    let out = w.last_output.as_ref().unwrap();
+    assert!(
+        out.status.success(),
+        "expected success, got {:?}\nstdout: {}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[then("the agent exits with an error")]
+fn assert_agent_err(w: &mut AgentWorld) {
+    let out = w.last_output.as_ref().unwrap();
+    assert!(
+        !out.status.success(),
+        "expected failure, got success\nstdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[then(regex = r#"^state\.json has a pending update for security version (\d+)$"#)]
+fn assert_pending(w: &mut AgentWorld, sec_ver: u64) {
+    let state = w.read_state();
+    assert_eq!(state["pending_update"]["security_version"], sec_ver);
+}
+
+#[then(regex = r#"^state\.json has current security version (\d+) and no pending update$"#)]
+fn assert_current_no_pending(w: &mut AgentWorld, sec_ver: u64) {
+    let state = w.read_state();
+    assert_eq!(state["current_security_version"], sec_ver);
+    assert!(state["pending_update"].is_null());
+}
+
+#[then(regex = r#"^mock updater slot-b contains the firmware bundle and active slot is still "([^"]+)"$"#)]
+fn assert_slot_b_bundle(w: &mut AgentWorld, active: String) {
+    let slots = w.read_slots();
+    assert_eq!(slots["active_slot"], active);
+    let installed = fs::read(w.mock_dir.join("slot-b").join("bundle.bin")).unwrap();
+    assert_eq!(installed, w.firmware_bytes);
+}
+
+#[then(regex = r#"^mock updater active slot is "([^"]+)" and last action is "([^"]+)"$"#)]
+fn assert_slot_and_action(w: &mut AgentWorld, active: String, action: String) {
+    let slots = w.read_slots();
+    assert_eq!(slots["active_slot"], active);
+    assert_eq!(slots["last_action"], action);
+}
+
+#[then("zero firmware blobs were downloaded from the registry")]
+fn assert_zero_blob_gets(w: &mut AgentWorld) {
+    let gets = w.registry.as_ref().unwrap().state.lock().unwrap().blob_gets;
+    assert_eq!(gets, 0, "expected 0 blob downloads, got {gets}");
+}
+
+#[then(regex = r#"^mock updater has (\d+) installs$"#)]
+fn assert_installs(w: &mut AgentWorld, expected: u64) {
+    let slots = w.read_slots();
+    assert_eq!(slots["installs"], expected);
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    AgentWorld::cucumber()
+        .fail_on_skipped()
+        .run_and_exit("tests/features")
+        .await;
+}
