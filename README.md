@@ -10,16 +10,16 @@ OTACI is the lightweight open standard and Rust toolkit that bridges the two: ev
 
 ```mermaid
 flowchart LR
-    CI["CI / Build<br/>(Yocto, Buildroot, Cargo)"]
-    REG["Any OCI 1.1 Registry<br/>Firmware + Mandatory SBOM + DSSE Sig"]
-    DEV["Device Agent<br/>(Verify DSSE + SHA-256)"]
-    UPD["Native A/B Updater<br/>(RAUC / SWUpdate / MCU)"]
-    AUD["CRA / Security Audit<br/>(Query SBOM & VEX by digest)"]
+    CI["CI / Build (Yocto, Buildroot, Cargo)"]
+    REG["OCI 1.1 Registry (Firmware + SBOM + DSSE)"]
+    DEV["Device Agent (Verify DSSE + SHA-256)"]
+    UPD["A/B Updater (RAUC / SWUpdate / MCU)"]
+    AUD["CRA Audit (SBOM & VEX by digest)"]
 
-    CI -->|"otaci push"| REG
-    REG -->|"OCI pull (verify before download)"| DEV
-    DEV -->|"verified bundle"| UPD
-    REG -->|"otaci verify / inspect"| AUD
+    CI -->|otaci push| REG
+    REG -->|verify before download| DEV
+    DEV -->|verified bundle| UPD
+    REG -->|otaci verify| AUD
 ```
 
 ## Specification
