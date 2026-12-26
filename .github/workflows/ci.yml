@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Test, no_std, Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo check -p otaci-core --no-default-features
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  smoke-zot:
+    name: Live OCI 1.1 Smoke Test (Zot)
+    runs-on: ubuntu-latest
+    services:
+      zot:
+        image: ghcr.io/project-zot/zot-linux-amd64:v2.1.24
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p otaci-cli -p otaci-agent
+      - name: Run Zot E2E smoke test
+        env:
+          REGISTRY_URL: http://127.0.0.1:5000
+        run: ./scripts/smoke-zot.sh
