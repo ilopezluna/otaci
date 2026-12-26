@@ -4,3 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Minimal OCI 1.1 HTTP client with Referrers API and tag fallback for OTACI"
+
+[dependencies]
+otaci-core = { path = "../otaci-core" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+base64 = "0.22"
+cucumber = "0.21"
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util"] }
+
+[[test]]
+name = "bdd"
+harness = false
