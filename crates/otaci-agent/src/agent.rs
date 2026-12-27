@@ -36,6 +36,17 @@ pub async fn run_once(
 
     // Phase A: Post-reboot confirmation
     if let Some(pending) = state.pending_update.clone() {
+        let active_slot = updater.active_slot()?;
+        if active_slot != pending.target_slot {
+            state.pending_update = None;
+            state.save_atomic(&cfg.state_file)?;
+            return Err(format!(
+                "bootloader rolled back: active slot '{active_slot}' != expected target slot '{}'",
+                pending.target_slot
+            )
+            .into());
+        }
+
         let registry_ok = client.head_manifest(&image).await.is_ok();
         let health_ok = match &cfg.healthcheck_cmd {
             Some(cmd) => run_healthcheck(cmd),
@@ -49,8 +60,8 @@ pub async fn run_once(
             state.pending_update = None;
             state.save_atomic(&cfg.state_file)?;
             println!(
-                "confirmed update {} (securityVersion={})",
-                pending.digest, pending.security_version
+                "confirmed update {} on slot '{}' (securityVersion={})",
+                pending.digest, pending.target_slot, pending.security_version
             );
             return Ok(());
         } else {
@@ -158,11 +169,12 @@ pub async fn run_once(
 
     let install_res = updater.install(&tmp_bundle);
     let _ = fs::remove_file(&tmp_bundle);
-    install_res?;
+    let target_slot = install_res?;
 
     state.pending_update = Some(PendingUpdate {
         digest: remote_digest.clone(),
         security_version: config.security_version,
+        target_slot,
     });
     state.save_atomic(&cfg.state_file)?;
 

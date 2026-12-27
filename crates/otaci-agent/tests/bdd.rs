@@ -248,6 +248,35 @@ fn assert_installs(w: &mut AgentWorld, expected: u64) {
     assert_eq!(slots["installs"], expected);
 }
 
+#[when(regex = r#"^the bootloader automatically rolls back to "([^"]+)"$"#)]
+fn simulate_bootloader_rollback(w: &mut AgentWorld, slot: String) {
+    let path = w.mock_dir.join("slots.json");
+    let mut slots: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    slots["active_slot"] = serde_json::Value::String(slot);
+    slots["pending_slot"] = serde_json::Value::Null;
+    fs::write(&path, serde_json::to_vec_pretty(&slots).unwrap()).unwrap();
+}
+
+#[then("state.json current digest is null")]
+fn assert_current_digest_null(w: &mut AgentWorld) {
+    let state = w.read_state();
+    assert!(
+        state["current_digest"].is_null(),
+        "expected current_digest to remain null, got {}",
+        state["current_digest"]
+    );
+}
+
+#[then(regex = r#"^mock updater did not call mark_good and active slot is "([^"]+)"$"#)]
+fn assert_no_mark_good(w: &mut AgentWorld, active: String) {
+    let slots = w.read_slots();
+    assert_eq!(slots["active_slot"], active);
+    assert_ne!(
+        slots["last_action"], "mark_good",
+        "mark_good must not be called after automatic bootloader rollback"
+    );
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     AgentWorld::cucumber()

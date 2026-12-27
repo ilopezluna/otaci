@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::state::AgentError;
 
 pub trait Updater {
-    fn install(&self, bundle_path: &Path) -> Result<(), AgentError>;
+    fn active_slot(&self) -> Result<String, AgentError>;
+    fn install(&self, bundle_path: &Path) -> Result<String, AgentError>;
     fn mark_good(&self) -> Result<(), AgentError>;
     fn mark_bad(&self) -> Result<(), AgentError>;
 }
@@ -68,7 +69,14 @@ impl MockUpdater {
 }
 
 impl Updater for MockUpdater {
-    fn install(&self, bundle_path: &Path) -> Result<(), AgentError> {
+    fn active_slot(&self) -> Result<String, AgentError> {
+        let slots = self.load_slots()?;
+        // Simulates normal boot into pending_slot after install; if bootloader
+        // rolled back (pending_slot cleared), returns the active_slot instead.
+        Ok(slots.pending_slot.unwrap_or(slots.active_slot))
+    }
+
+    fn install(&self, bundle_path: &Path) -> Result<String, AgentError> {
         let mut slots = self.load_slots()?;
         let inactive = if slots.active_slot == "slot-a" {
             "slot-b"
@@ -83,7 +91,7 @@ impl Updater for MockUpdater {
         slots.installs += 1;
         slots.last_action = "install".to_string();
         self.save_slots(&slots)?;
-        Ok(())
+        Ok(inactive.to_string())
     }
 
     fn mark_good(&self) -> Result<(), AgentError> {
@@ -116,14 +124,58 @@ impl RaucUpdater {
         }
         Ok(())
     }
+
+    fn query_slots() -> Result<(String, Option<String>), AgentError> {
+        let out = Command::new("rauc")
+            .args(["status", "--output-format=json"])
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("rauc status exited with {}", out.status).into());
+        }
+        parse_rauc_slots(&out.stdout)
+    }
+}
+
+/// Extract `(booted_slot, inactive_slot)` from `rauc status --output-format=json`.
+fn parse_rauc_slots(json: &[u8]) -> Result<(String, Option<String>), AgentError> {
+    let v: serde_json::Value = serde_json::from_slice(json)?;
+    let booted = v
+        .get("booted")
+        .and_then(|b| b.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or("rauc status JSON missing 'booted' slot")?
+        .to_string();
+
+    let inactive = v
+        .get("slots")
+        .and_then(|s| s.as_array())
+        .and_then(|slots| {
+            slots.iter().find_map(|entry| {
+                entry.as_object()?.values().find_map(|info| {
+                    let state = info.get("state")?.as_str()?;
+                    let bootname = info.get("bootname")?.as_str()?;
+                    (state == "inactive" && bootname != booted).then(|| bootname.to_string())
+                })
+            })
+        });
+
+    Ok((booted, inactive))
 }
 
 impl Updater for RaucUpdater {
-    fn install(&self, bundle_path: &Path) -> Result<(), AgentError> {
+    fn active_slot(&self) -> Result<String, AgentError> {
+        Ok(Self::query_slots()?.0)
+    }
+
+    fn install(&self, bundle_path: &Path) -> Result<String, AgentError> {
+        let (_, inactive) = Self::query_slots()?;
+        let target_slot =
+            inactive.ok_or("rauc status JSON did not report an inactive target slot")?;
         let path_str = bundle_path
             .to_str()
             .ok_or("bundle path is not valid UTF-8")?;
-        Self::run(&["install", path_str])
+        Self::run(&["install", path_str])?;
+        Ok(target_slot)
     }
 
     fn mark_good(&self) -> Result<(), AgentError> {
@@ -132,5 +184,24 @@ impl Updater for RaucUpdater {
 
     fn mark_bad(&self) -> Result<(), AgentError> {
         Self::run(&["status", "mark-bad"])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_rauc_slots;
+
+    #[test]
+    fn parses_booted_and_inactive_rauc_slots() {
+        let sample = br#"{
+            "booted": "A",
+            "slots": [
+                {"rootfs.0": {"class": "rootfs", "bootname": "A", "state": "booted"}},
+                {"rootfs.1": {"class": "rootfs", "bootname": "B", "state": "inactive"}}
+            ]
+        }"#;
+        let (booted, inactive) = parse_rauc_slots(sample).unwrap();
+        assert_eq!(booted, "A");
+        assert_eq!(inactive.as_deref(), Some("B"));
     }
 }

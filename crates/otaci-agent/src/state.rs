@@ -10,6 +10,7 @@ pub type AgentError = Box<dyn std::error::Error + Send + Sync>;
 pub struct PendingUpdate {
     pub digest: String,
     pub security_version: u64,
+    pub target_slot: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
