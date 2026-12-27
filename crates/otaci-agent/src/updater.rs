@@ -8,16 +8,29 @@ use serde::{Deserialize, Serialize};
 use crate::state::AgentError;
 
 pub trait Updater {
+    fn boot_id(&self) -> Result<String, AgentError>;
     fn active_slot(&self) -> Result<String, AgentError>;
     fn install(&self, bundle_path: &Path) -> Result<String, AgentError>;
     fn mark_good(&self) -> Result<(), AgentError>;
     fn mark_bad(&self) -> Result<(), AgentError>;
 }
 
+fn default_boot_id() -> u64 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MockSlots {
     active_slot: String,
     pending_slot: Option<String>,
+    #[serde(default = "default_boot_id")]
+    boot_id: u64,
+    #[serde(default = "default_true")]
+    simulate_reboot: bool,
     last_action: String,
     installs: u64,
 }
@@ -27,6 +40,8 @@ impl Default for MockSlots {
         Self {
             active_slot: "slot-a".to_string(),
             pending_slot: None,
+            boot_id: default_boot_id(),
+            simulate_reboot: true,
             last_action: "init".to_string(),
             installs: 0,
         }
@@ -69,6 +84,16 @@ impl MockUpdater {
 }
 
 impl Updater for MockUpdater {
+    fn boot_id(&self) -> Result<String, AgentError> {
+        let slots = self.load_slots()?;
+        let effective = if slots.pending_slot.is_some() && slots.simulate_reboot {
+            slots.boot_id + 1
+        } else {
+            slots.boot_id
+        };
+        Ok(effective.to_string())
+    }
+
     fn active_slot(&self) -> Result<String, AgentError> {
         let slots = self.load_slots()?;
         // Simulates normal boot into pending_slot after install; if bootloader
@@ -99,6 +124,8 @@ impl Updater for MockUpdater {
         if let Some(pending) = slots.pending_slot.take() {
             slots.active_slot = pending;
         }
+        slots.boot_id += 1;
+        slots.simulate_reboot = true;
         slots.last_action = "mark_good".to_string();
         self.save_slots(&slots)?;
         Ok(())
@@ -107,6 +134,8 @@ impl Updater for MockUpdater {
     fn mark_bad(&self) -> Result<(), AgentError> {
         let mut slots = self.load_slots()?;
         slots.pending_slot = None;
+        slots.boot_id += 1;
+        slots.simulate_reboot = true;
         slots.last_action = "mark_bad".to_string();
         self.save_slots(&slots)?;
         Ok(())
@@ -163,6 +192,12 @@ fn parse_rauc_slots(json: &[u8]) -> Result<(String, Option<String>), AgentError>
 }
 
 impl Updater for RaucUpdater {
+    fn boot_id(&self) -> Result<String, AgentError> {
+        Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+            .trim()
+            .to_string())
+    }
+
     fn active_slot(&self) -> Result<String, AgentError> {
         Ok(Self::query_slots()?.0)
     }

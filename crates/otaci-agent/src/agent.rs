@@ -36,9 +36,18 @@ pub async fn run_once(
 
     // Phase A: Post-reboot confirmation
     if let Some(pending) = state.pending_update.clone() {
+        if !pending.install_boot_id.is_empty() && updater.boot_id()? == pending.install_boot_id {
+            println!(
+                "waiting for reboot into slot '{}' before confirming {}",
+                pending.target_slot, pending.digest
+            );
+            return Ok(());
+        }
+
         let active_slot = updater.active_slot()?;
         if active_slot != pending.target_slot {
             state.pending_update = None;
+            state.failed_digest = Some(pending.digest.clone());
             state.save_atomic(&cfg.state_file)?;
             return Err(format!(
                 "bootloader rolled back: active slot '{active_slot}' != expected target slot '{}'",
@@ -58,6 +67,7 @@ pub async fn run_once(
             state.current_digest = Some(pending.digest.clone());
             state.current_security_version = pending.security_version;
             state.pending_update = None;
+            state.failed_digest = None;
             state.save_atomic(&cfg.state_file)?;
             println!(
                 "confirmed update {} on slot '{}' (securityVersion={})",
@@ -67,6 +77,7 @@ pub async fn run_once(
         } else {
             updater.mark_bad()?;
             state.pending_update = None;
+            state.failed_digest = Some(pending.digest.clone());
             state.save_atomic(&cfg.state_file)?;
             return Err(format!(
                 "post-reboot healthcheck failed (registry_ok={registry_ok}, health_ok={health_ok}); marked slot bad"
@@ -79,6 +90,10 @@ pub async fn run_once(
     let remote_digest = client.head_manifest(&image).await?;
     if state.current_digest.as_deref() == Some(remote_digest.as_str()) {
         println!("up to date ({remote_digest})");
+        return Ok(());
+    }
+    if state.failed_digest.as_deref() == Some(remote_digest.as_str()) {
+        println!("skipping previously failed release ({remote_digest})");
         return Ok(());
     }
 
@@ -167,6 +182,7 @@ pub async fn run_once(
         return Err(err.into());
     }
 
+    let install_boot_id = updater.boot_id()?;
     let install_res = updater.install(&tmp_bundle);
     let _ = fs::remove_file(&tmp_bundle);
     let target_slot = install_res?;
@@ -175,6 +191,7 @@ pub async fn run_once(
         digest: remote_digest.clone(),
         security_version: config.security_version,
         target_slot,
+        install_boot_id,
     });
     state.save_atomic(&cfg.state_file)?;
 

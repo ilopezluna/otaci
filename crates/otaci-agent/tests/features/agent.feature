@@ -59,3 +59,40 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     And state.json has current security version 13 and no pending update
     And state.json current digest is null
     And mock updater did not call mark_good and active slot is "slot-a"
+
+  Scenario: Poll before reboot is a no-op and preserves pending update
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring at initial security version 13
+    When I run otaci-agent --once
+    Then the agent exits successfully
+    And state.json has a pending update for security version 14
+    When the device has not rebooted yet
+    And I run otaci-agent --once with healthcheck "true"
+    Then the agent exits successfully
+    And state.json has a pending update for security version 14
+    And mock updater has 1 installs
+    And mock updater did not call mark_good and active slot is "slot-a"
+
+  Scenario: Subsequent poll after rollback skips re-installing the failed digest
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring at initial security version 13
+    When I run otaci-agent --once
+    Then the agent exits successfully
+    When the bootloader automatically rolls back to "slot-a"
+    And I run otaci-agent --once with healthcheck "true"
+    Then the agent exits with an error
+    When I reset the registry blob download counter
+    And I run otaci-agent --once
+    Then the agent exits successfully
+    And mock updater has 1 installs
+    And zero firmware blobs were downloaded from the registry
+    And state.json has current security version 13 and no pending update
+
+  Scenario: Legacy state.json missing target_slot and install_boot_id does not mis-confirm
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with a legacy state.json pending update for security version 14 at current security version 13
+    When I run otaci-agent --once with healthcheck "true"
+    Then the agent exits with an error
+    And state.json has current security version 13 and no pending update
+    And state.json current digest is null
+    And mock updater did not call mark_good and active slot is "slot-a"
