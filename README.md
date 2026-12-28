@@ -1,5 +1,7 @@
 # OTACI
 
+[![CI](https://github.com/ilopezluna/otaci/actions/workflows/ci.yml/badge.svg)](https://github.com/ilopezluna/otaci/actions/workflows/ci.yml)
+
 **Use any OCI 1.1 registry as a secure, CRA-ready OTA firmware distribution backend.**
 
 ## Why OTACI?
@@ -62,6 +64,19 @@ cargo run -p otaci-agent -- \
   --updater mock \
   --mock-dir ./mock-slots \
   --once
+```
+
+## Standard OCI 1.1 Interoperability
+
+Because OTACI uses standard OCI 1.1 artifacts and Referrers, existing tools like `oras` can inspect a published release directly (e.g. on Docker Hub):
+
+```text
+$ oras discover docker.io/ilopezluna/otaci-demo@sha256:113def852e083661196aa7d7b99bfb311dc5d1ac38133ee47b9aa44a98dc3068
+docker.io/ilopezluna/otaci-demo@sha256:113def852e083661196aa7d7b99bfb311dc5d1ac38133ee47b9aa44a98dc3068
+├── application/vnd.dsse.envelope.v1+json
+│   └── sha256:574fd009843658163ec37725845a2213b3e0a32a277bcee83f420775ad18c958
+└── application/vnd.cyclonedx+json
+    └── sha256:9c6bb5dfa01240a977f179418445974509450118cb06bd45a1b2a877e6f10f40
 ```
 
 ## Specification
