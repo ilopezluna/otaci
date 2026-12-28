@@ -68,3 +68,15 @@ Feature: OTACI CLI Release, Audit, and Pull Workflow
     And the inspect JSON includes a VEX referrer
     When I run otaci verify on "acme/gateway-x1:v1.4.1" with min security version 14
     Then the last CLI command succeeds
+
+  Scenario: Broken DSSE and SBOM referrers before valid ones do not block verify or pull
+    Given a running mock OCI registry
+    And a temporary workspace with a firmware image and CycloneDX SBOM
+    When I run otaci keygen for key "release-key-2026"
+    And I run otaci push to "acme/gateway-x1:v1.4.0" with version "1.4.0" security version 14 and board "raspberrypi4-64"
+    And the mock registry prepends broken DSSE and SBOM referrers
+    And I run otaci verify on "acme/gateway-x1:v1.4.0" with min security version 13
+    Then the last CLI command succeeds
+    When I run otaci pull on "acme/gateway-x1:v1.4.0" for board "raspberrypi4-64" with min security version 13
+    Then the last CLI command succeeds
+    And the pulled firmware file matches the original firmware bytes
