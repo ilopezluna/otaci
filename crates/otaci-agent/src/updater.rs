@@ -165,29 +165,42 @@ impl RaucUpdater {
     }
 }
 
-/// Extract `(booted_slot, inactive_slot)` from `rauc status --output-format=json`.
+/// Extract `(booted_bootname, inactive_bootname)` from `rauc status --output-format=json`.
 fn parse_rauc_slots(json: &[u8]) -> Result<(String, Option<String>), AgentError> {
     let v: serde_json::Value = serde_json::from_slice(json)?;
-    let booted = v
-        .get("booted")
-        .and_then(|b| b.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or("rauc status JSON missing 'booted' slot")?
-        .to_string();
-
-    let inactive = v
+    let slots = v
         .get("slots")
         .and_then(|s| s.as_array())
-        .and_then(|slots| {
-            slots.iter().find_map(|entry| {
-                entry.as_object()?.values().find_map(|info| {
-                    let state = info.get("state")?.as_str()?;
-                    let bootname = info.get("bootname")?.as_str()?;
-                    (state == "inactive" && bootname != booted).then(|| bootname.to_string())
-                })
-            })
-        });
+        .ok_or("rauc status JSON missing 'slots' array")?;
 
+    let mut booted: Option<String> = None;
+    let mut inactive_candidates: Vec<String> = Vec::new();
+
+    for entry in slots {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        for info in obj.values() {
+            let Some(state) = info.get("state").and_then(|s| s.as_str()) else {
+                continue;
+            };
+            let Some(bootname) = info
+                .get("bootname")
+                .and_then(|b| b.as_str())
+                .filter(|b| !b.is_empty())
+            else {
+                continue;
+            };
+            if state == "booted" && booted.is_none() {
+                booted = Some(bootname.to_string());
+            } else if state == "inactive" {
+                inactive_candidates.push(bootname.to_string());
+            }
+        }
+    }
+
+    let booted = booted.ok_or("rauc status JSON missing booted slot bootname")?;
+    let inactive = inactive_candidates.into_iter().find(|b| b != &booted);
     Ok((booted, inactive))
 }
 
@@ -238,5 +251,30 @@ mod tests {
         let (booted, inactive) = parse_rauc_slots(sample).unwrap();
         assert_eq!(booted, "A");
         assert_eq!(inactive.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn resolves_bootname_when_top_level_booted_is_device_path() {
+        let sample = br#"{
+            "booted": "/dev/mmcblk0p3",
+            "slots": [
+                {"rootfs.0": {"class": "rootfs", "bootname": "A", "state": "inactive"}},
+                {"rootfs.1": {"class": "rootfs", "bootname": "B", "state": "booted"}}
+            ]
+        }"#;
+        let (booted, inactive) = parse_rauc_slots(sample).unwrap();
+        assert_eq!(booted, "B");
+        assert_eq!(inactive.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn fails_when_booted_slot_bootname_cannot_be_resolved() {
+        let sample = br#"{
+            "booted": "/dev/mmcblk0p3",
+            "slots": [
+                {"rootfs.0": {"class": "rootfs", "bootname": "A", "state": "inactive"}}
+            ]
+        }"#;
+        assert!(parse_rauc_slots(sample).is_err());
     }
 }
