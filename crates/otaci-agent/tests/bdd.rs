@@ -248,6 +248,59 @@ fn assert_installs(w: &mut AgentWorld, expected: u64) {
     assert_eq!(slots["installs"], expected);
 }
 
+#[when(regex = r#"^the bootloader automatically rolls back to "([^"]+)"$"#)]
+fn simulate_bootloader_rollback(w: &mut AgentWorld, slot: String) {
+    let path = w.mock_dir.join("slots.json");
+    let mut slots: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let next_boot = slots["boot_id"].as_u64().unwrap_or(1) + 1;
+    slots["active_slot"] = serde_json::Value::String(slot);
+    slots["pending_slot"] = serde_json::Value::Null;
+    slots["boot_id"] = serde_json::Value::from(next_boot);
+    fs::write(&path, serde_json::to_vec_pretty(&slots).unwrap()).unwrap();
+}
+
+#[when("the device has not rebooted yet")]
+fn simulate_not_rebooted(w: &mut AgentWorld) {
+    let path = w.mock_dir.join("slots.json");
+    let mut slots: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    slots["simulate_reboot"] = serde_json::Value::Bool(false);
+    fs::write(&path, serde_json::to_vec_pretty(&slots).unwrap()).unwrap();
+}
+
+#[given(regex = r#"^an agent workspace with a legacy state\.json pending update for security version (\d+) at current security version (\d+)$"#)]
+fn setup_legacy_state_ws(w: &mut AgentWorld, pending_sec: u64, current_sec: u64) {
+    setup_agent_ws_with_sec(w, current_sec);
+    let legacy = serde_json::json!({
+        "current_digest": null,
+        "current_security_version": current_sec,
+        "pending_update": {
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "security_version": pending_sec
+        }
+    });
+    fs::write(&w.state_file, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+}
+
+#[then("state.json current digest is null")]
+fn assert_current_digest_null(w: &mut AgentWorld) {
+    let state = w.read_state();
+    assert!(
+        state["current_digest"].is_null(),
+        "expected current_digest to remain null, got {}",
+        state["current_digest"]
+    );
+}
+
+#[then(regex = r#"^mock updater did not call mark_good and active slot is "([^"]+)"$"#)]
+fn assert_no_mark_good(w: &mut AgentWorld, active: String) {
+    let slots = w.read_slots();
+    assert_eq!(slots["active_slot"], active);
+    assert_ne!(
+        slots["last_action"], "mark_good",
+        "mark_good must not be called after automatic bootloader rollback"
+    );
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     AgentWorld::cucumber()
