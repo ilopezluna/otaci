@@ -634,7 +634,13 @@ async fn verify_target(
 
     let mut last_err: Option<CliError> = None;
     for dsse_desc in dsse_refs {
-        let envelope = fetch_dsse_envelope(client, image, &dsse_desc.digest).await?;
+        let envelope = match fetch_dsse_envelope(client, image, &dsse_desc.digest).await {
+            Ok(env) => env,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        };
         match verify_release(
             &envelope,
             keyring,
@@ -685,10 +691,15 @@ async fn verify_bound_sbom_exists(
     );
 
     for desc in sbom_refs {
-        let (_, bytes) = client
+        let Ok((_, bytes)) = client
             .get_manifest(&image.with_reference(Reference::Digest(desc.digest)))
-            .await?;
-        let sbom_manifest: FirmwareManifest = serde_json::from_slice(&bytes)?;
+            .await
+        else {
+            continue;
+        };
+        let Ok(sbom_manifest) = serde_json::from_slice::<FirmwareManifest>(&bytes) else {
+            continue;
+        };
         if sbom_manifest
             .layers
             .iter()

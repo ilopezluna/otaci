@@ -127,16 +127,13 @@ pub async fn run_once(
     let mut verified_ok = None;
     let mut last_err: Option<AgentError> = None;
     for dsse_desc in dsse_refs {
-        let (_, m_bytes) = client
-            .get_manifest(&image.with_reference(Reference::Digest(dsse_desc.digest)))
-            .await?;
-        let dsse_manifest: FirmwareManifest = serde_json::from_slice(&m_bytes)?;
-        let layer = dsse_manifest
-            .layers
-            .first()
-            .ok_or(otaci_core::Error::EmptyLayers)?;
-        let env_bytes = client.get_blob(&image, &layer.digest).await?;
-        let envelope: DsseEnvelope = serde_json::from_slice(&env_bytes)?;
+        let envelope = match fetch_dsse_envelope(client, &image, &dsse_desc.digest).await {
+            Ok(env) => env,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        };
 
         match verify_release(
             &envelope,
@@ -200,6 +197,23 @@ pub async fn run_once(
         remote_digest, config.version, config.security_version, verified.keyid
     );
     Ok(())
+}
+
+async fn fetch_dsse_envelope(
+    client: &OciClient,
+    image: &ImageRef,
+    dsse_manifest_digest: &str,
+) -> Result<DsseEnvelope, AgentError> {
+    let (_, m_bytes) = client
+        .get_manifest(&image.with_reference(Reference::Digest(dsse_manifest_digest.to_string())))
+        .await?;
+    let dsse_manifest: FirmwareManifest = serde_json::from_slice(&m_bytes)?;
+    let layer = dsse_manifest
+        .layers
+        .first()
+        .ok_or(otaci_core::Error::EmptyLayers)?;
+    let env_bytes = client.get_blob(image, &layer.digest).await?;
+    Ok(serde_json::from_slice(&env_bytes)?)
 }
 
 fn temp_bundle_path(state_file: &Path) -> PathBuf {

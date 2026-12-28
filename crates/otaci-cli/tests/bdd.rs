@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::MockRegistry;
 use cucumber::{World, given, then, when};
-use otaci_core::sha256_digest;
+use otaci_core::{
+    DSSE_ENVELOPE_MEDIA_TYPE, Descriptor, OCI_IMAGE_MANIFEST_MEDIA_TYPE, SBOM_CYCLONEDX_MEDIA_TYPE,
+    sha256_digest,
+};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -359,6 +362,50 @@ fn corrupt_firmware_blob(w: &mut CliWorld) {
     let mut st = w.registry.as_ref().unwrap().state.lock().unwrap();
     let blob = st.blobs.get_mut(&digest).unwrap();
     blob[0] ^= 0xff;
+}
+
+#[when("the mock registry prepends broken DSSE and SBOM referrers")]
+fn prepend_broken_referrers(w: &mut CliWorld) {
+    let mut st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    let invalid_body = b"not-json".to_vec();
+    let invalid_digest = sha256_digest(&invalid_body);
+    let missing_digest =
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string();
+
+    let keys: Vec<(String, String)> = st.referrers.keys().cloned().collect();
+    for (repo, subject_digest) in keys {
+        st.manifests.insert(
+            (repo.clone(), invalid_digest.clone()),
+            common::StoredManifest {
+                media_type: OCI_IMAGE_MANIFEST_MEDIA_TYPE.into(),
+                body: invalid_body.clone(),
+                digest: invalid_digest.clone(),
+            },
+        );
+        let list = st.referrers.get_mut(&(repo, subject_digest)).unwrap();
+        list.insert(
+            0,
+            Descriptor {
+                media_type: OCI_IMAGE_MANIFEST_MEDIA_TYPE.into(),
+                digest: invalid_digest.clone(),
+                size: invalid_body.len() as u64,
+                platform: None,
+                annotations: Default::default(),
+                artifact_type: Some(SBOM_CYCLONEDX_MEDIA_TYPE.into()),
+            },
+        );
+        list.insert(
+            0,
+            Descriptor {
+                media_type: OCI_IMAGE_MANIFEST_MEDIA_TYPE.into(),
+                digest: missing_digest.clone(),
+                size: 0,
+                platform: None,
+                annotations: Default::default(),
+                artifact_type: Some(DSSE_ENVELOPE_MEDIA_TYPE.into()),
+            },
+        );
+    }
 }
 
 #[then("the last CLI command succeeds")]

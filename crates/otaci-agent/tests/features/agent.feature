@@ -96,3 +96,11 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     And state.json has current security version 13 and no pending update
     And state.json current digest is null
     And mock updater did not call mark_good and active slot is "slot-a"
+
+  Scenario: Broken DSSE referrer before valid signature does not block update
+    Given a mock OCI registry with a signed release v1.4.0 at security version 14 on "acme/gateway-x1:stable"
+    And an agent workspace with trusted keyring at initial security version 13
+    And the registry prepends a broken DSSE referrer
+    When I run otaci-agent --once
+    Then the agent exits successfully
+    And state.json has a pending update for security version 14

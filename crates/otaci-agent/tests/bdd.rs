@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::MockRegistry;
 use cucumber::{World, given, then, when};
-use otaci_core::SigningKey;
+use otaci_core::{DSSE_ENVELOPE_MEDIA_TYPE, Descriptor, OCI_IMAGE_MANIFEST_MEDIA_TYPE, SigningKey};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -169,6 +169,25 @@ fn corrupt_blob(w: &mut AgentWorld) {
     let mut st = w.registry.as_ref().unwrap().state.lock().unwrap();
     let blob = st.blobs.get_mut(&w.firmware_digest).unwrap();
     blob[0] ^= 0xff;
+}
+
+#[given("the registry prepends a broken DSSE referrer")]
+fn prepend_broken_dsse_referrer(w: &mut AgentWorld) {
+    let mut st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    for list in st.referrers.values_mut() {
+        list.insert(
+            0,
+            Descriptor {
+                media_type: OCI_IMAGE_MANIFEST_MEDIA_TYPE.into(),
+                digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                    .into(),
+                size: 0,
+                platform: None,
+                annotations: BTreeMap::new(),
+                artifact_type: Some(DSSE_ENVELOPE_MEDIA_TYPE.into()),
+            },
+        );
+    }
 }
 
 #[when("I run otaci-agent --once")]
