@@ -54,3 +54,12 @@ Feature: OTACI OCI 1.1 HTTP Client
     When I push an updated OTACI release to "acme/gateway-x1:stable"
     And I check the HEAD digest of "acme/gateway-x1:stable"
     Then the HEAD digest changed to the new firmware manifest digest
+
+  Scenario: Authenticated blob HEAD and Range GET return partial content slice
+    Given a mock OCI registry requiring Basic-authenticated Bearer token auth for user "ci-bot" and password "secret-token"
+    And an OCI client authenticated as "ci-bot" with password "secret-token"
+    When I push a complete OTACI release to "acme/gateway-x1:v1.4.0"
+    And I HEAD the firmware blob
+    Then the blob HEAD response has status 200 and full Content-Length and Accept-Ranges "bytes"
+    When I GET the firmware blob with Range "bytes=0-15"
+    Then the blob Range response has status 206 and exact bytes 0..16 and matching Content-Range

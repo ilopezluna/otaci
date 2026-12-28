@@ -18,7 +18,7 @@ pub use dsse::{
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use oci::{
     ArtifactEntry, Descriptor, FirmwareConfig, FirmwareManifest, HardwareSpec, HardwareTarget,
-    ImageIndex, Platform, ResolvedTarget, SupportMetadata,
+    ImageIndex, Platform, ResolvedTarget, StreamVerification, SupportMetadata,
 };
 pub use time::parse_rfc3339_unix;
 
@@ -75,6 +75,7 @@ pub enum Error {
     },
     EmptyLayers,
     NoMatchingTarget,
+    InvalidStreamVerification,
 }
 
 impl From<serde_json::Error> for Error {
@@ -114,6 +115,9 @@ impl fmt::Display for Error {
             }
             Self::EmptyLayers => write!(f, "firmware manifest must contain at least one layer"),
             Self::NoMatchingTarget => write!(f, "no manifest in Image Index matches hardware target"),
+            Self::InvalidStreamVerification => {
+                write!(f, "streamVerification requires non-empty type and digest")
+            }
         }
     }
 }

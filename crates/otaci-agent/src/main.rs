@@ -1,9 +1,11 @@
 mod agent;
+mod proxy;
 mod state;
 mod updater;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
@@ -107,9 +109,9 @@ async fn main() -> ExitCode {
         }
     };
 
-    let updater: Box<dyn Updater> = match cli.updater {
-        UpdaterKind::Mock => Box::new(MockUpdater::new(cli.mock_dir)),
-        UpdaterKind::Rauc => Box::new(RaucUpdater),
+    let updater: Arc<dyn Updater> = match cli.updater {
+        UpdaterKind::Mock => Arc::new(MockUpdater::new(cli.mock_dir)),
+        UpdaterKind::Rauc => Arc::new(RaucUpdater),
     };
 
     let cfg = AgentConfig {
@@ -126,7 +128,7 @@ async fn main() -> ExitCode {
     };
 
     if cli.once {
-        return match agent::run_once(&client, updater.as_ref(), &cfg).await {
+        return match agent::run_once(&client, &updater, &cfg).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -136,7 +138,7 @@ async fn main() -> ExitCode {
     }
 
     loop {
-        if let Err(err) = agent::run_once(&client, updater.as_ref(), &cfg).await {
+        if let Err(err) = agent::run_once(&client, &updater, &cfg).await {
             eprintln!("error: {err}");
         }
         tokio::time::sleep(Duration::from_secs(cli.poll_interval)).await;

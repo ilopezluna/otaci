@@ -10,7 +10,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::MockRegistry;
 use cucumber::{World, given, then, when};
-use otaci_core::{DSSE_ENVELOPE_MEDIA_TYPE, Descriptor, OCI_IMAGE_MANIFEST_MEDIA_TYPE, SigningKey};
+use otaci_core::{
+    DSSE_ENVELOPE_MEDIA_TYPE, Descriptor, OCI_IMAGE_MANIFEST_MEDIA_TYPE, SigningKey,
+    StreamVerification,
+};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -127,6 +130,121 @@ async fn seed_registry(w: &mut AgentWorld, version: String, sec_ver: u64, repo_a
     w.reference = repo_and_tag;
     w.firmware_bytes = bytes;
     w.firmware_digest = digest;
+}
+
+#[given(regex = r#"^a mock OCI registry with a signed streaming release ([^\s]+) at security version (\d+) on "([^"]+)" with streamVerification type "([^"]+)" and digest "([^"]+)"$"#)]
+async fn seed_streaming_registry(
+    w: &mut AgentWorld,
+    version: String,
+    sec_ver: u64,
+    repo_and_tag: String,
+    sv_type: String,
+    sv_digest: String,
+) {
+    let reg = MockRegistry::start().await;
+    let sk = w.signing_key();
+    let (repo, tag) = repo_and_tag.split_once(':').unwrap();
+    let (bytes, digest) = reg.seed_release_with_stream(
+        repo,
+        tag,
+        &version,
+        sec_ver,
+        &sk,
+        "release-key-2026",
+        Some(StreamVerification {
+            kind: sv_type,
+            digest: sv_digest,
+        }),
+    );
+    w.registry = Some(reg);
+    w.reference = repo_and_tag;
+    w.firmware_bytes = bytes;
+    w.firmware_digest = digest;
+}
+
+#[given(regex = r#"^an agent workspace with an untrusted keyring at initial security version (\d+)$"#)]
+fn setup_untrusted_agent_ws(w: &mut AgentWorld, initial_sec: u64) {
+    setup_agent_ws_with_sec(w, initial_sec);
+    let rogue_key = SigningKey::from_bytes(&[42u8; 32]);
+    let mut map = BTreeMap::new();
+    map.insert(
+        "other-key-2026".to_string(),
+        BASE64.encode(rogue_key.verifying_key().to_bytes()),
+    );
+    fs::write(&w.keyring_path, serde_json::to_vec(&map).unwrap()).unwrap();
+}
+
+#[given("mock updater streaming mode is enabled")]
+fn enable_mock_streaming_mode(w: &mut AgentWorld) {
+    fs::create_dir_all(&w.mock_dir).unwrap();
+    let slots = serde_json::json!({
+        "active_slot": "slot-a",
+        "pending_slot": null,
+        "boot_id": 1,
+        "simulate_reboot": true,
+        "stream_mode": true,
+        "last_action": "init",
+        "installs": 0
+    });
+    fs::write(
+        w.mock_dir.join("slots.json"),
+        serde_json::to_vec_pretty(&slots).unwrap(),
+    )
+    .unwrap();
+}
+
+#[then("zero full firmware blobs were downloaded from the registry")]
+fn assert_zero_full_fw_gets(w: &mut AgentWorld) {
+    let st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    let full = st
+        .blob_full_gets
+        .get(&w.firmware_digest)
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(full, 0, "expected 0 full firmware blob GETs, got {full}");
+}
+
+#[then(regex = r#"^at least (\d+) Range request was served for the firmware blob$"#)]
+fn assert_range_fw_gets(w: &mut AgentWorld, min_ranges: usize) {
+    let st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    let ranges = st
+        .blob_range_gets
+        .get(&w.firmware_digest)
+        .copied()
+        .unwrap_or(0);
+    assert!(
+        ranges >= min_ranges,
+        "expected at least {min_ranges} Range requests for firmware blob, got {ranges}"
+    );
+}
+
+#[then("zero firmware blob requests of any kind hit the registry")]
+fn assert_zero_any_fw_requests(w: &mut AgentWorld) {
+    let st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    let full = st
+        .blob_full_gets
+        .get(&w.firmware_digest)
+        .copied()
+        .unwrap_or(0);
+    let ranges = st
+        .blob_range_gets
+        .get(&w.firmware_digest)
+        .copied()
+        .unwrap_or(0);
+    let heads = st.blob_heads.get(&w.firmware_digest).copied().unwrap_or(0);
+    assert_eq!(
+        full + ranges + heads,
+        0,
+        "expected 0 firmware blob requests (full={full}, ranges={ranges}, heads={heads})"
+    );
+}
+
+#[then(regex = r#"^mock updater slot-b contains the first (\d+) bytes of the firmware bundle and last action is "([^"]+)"$"#)]
+fn assert_slot_b_range_bytes(w: &mut AgentWorld, count: usize, action: String) {
+    let slots = w.read_slots();
+    assert_eq!(slots["last_action"], action);
+    let installed = fs::read(w.mock_dir.join("slot-b").join("bundle.bin")).unwrap();
+    assert_eq!(installed, &w.firmware_bytes[..count]);
 }
 
 #[given("an agent workspace with trusted keyring")]

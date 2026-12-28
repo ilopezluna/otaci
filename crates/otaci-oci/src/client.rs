@@ -6,13 +6,57 @@ use otaci_core::{
     Descriptor, FirmwareManifest, ImageIndex, OCI_IMAGE_INDEX_MEDIA_TYPE,
     OCI_IMAGE_MANIFEST_MEDIA_TYPE, Sha256Verifier, is_valid_sha256_digest, sha256_digest,
 };
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION, WWW_AUTHENTICATE};
+use reqwest::header::{
+    ACCEPT, ACCEPT_RANGES, AUTHORIZATION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION,
+    RANGE, WWW_AUTHENTICATE,
+};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 
 use crate::auth::{Auth, Challenge, TokenResponse, parse_www_authenticate};
 use crate::{Error, ImageRef, Reference};
 
 const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
+
+pub struct BlobResponse {
+    pub status: u16,
+    pub content_length: Option<u64>,
+    pub content_range: Option<String>,
+    pub accept_ranges: Option<String>,
+    pub content_type: Option<String>,
+    resp: Response,
+}
+
+impl BlobResponse {
+    fn from_response(resp: Response) -> Self {
+        let status = resp.status().as_u16();
+        let header_str = |name| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_length = header_str(CONTENT_LENGTH).and_then(|v| v.parse::<u64>().ok());
+        let content_range = header_str(CONTENT_RANGE);
+        let accept_ranges = header_str(ACCEPT_RANGES);
+        let content_type = header_str(CONTENT_TYPE);
+        Self {
+            status,
+            content_length,
+            content_range,
+            accept_ranges,
+            content_type,
+            resp,
+        }
+    }
+
+    pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.resp.chunk().await?.map(|b| b.to_vec()))
+    }
+
+    pub async fn bytes(self) -> Result<Vec<u8>, Error> {
+        Ok(self.resp.bytes().await?.to_vec())
+    }
+}
 
 #[derive(Clone)]
 pub struct OciClient {
@@ -295,6 +339,57 @@ impl OciClient {
         let mut buf = Vec::new();
         self.pull_blob_streaming(image, digest, &mut buf).await?;
         Ok(buf)
+    }
+
+    /// Authenticated `HEAD /v2/<repo>/blobs/<digest>` returning metadata headers.
+    pub async fn head_blob(&self, image: &ImageRef, digest: &str) -> Result<BlobResponse, Error> {
+        if !is_valid_sha256_digest(digest) {
+            return Err(Error::Core(otaci_core::Error::InvalidDigest(
+                digest.to_string(),
+            )));
+        }
+
+        let url = format!(
+            "{}/v2/{}/blobs/{}",
+            image.base_url(self.plain_http),
+            image.repository,
+            digest
+        );
+        let resp = self.send_with_auth(image, |c| c.head(&url)).await?;
+        let resp = ensure_success_with_body(resp).await?;
+        Ok(BlobResponse::from_response(resp))
+    }
+
+    /// Authenticated `GET /v2/<repo>/blobs/<digest>` with optional HTTP `Range` header.
+    pub async fn get_blob_range(
+        &self,
+        image: &ImageRef,
+        digest: &str,
+        range: Option<&str>,
+    ) -> Result<BlobResponse, Error> {
+        if !is_valid_sha256_digest(digest) {
+            return Err(Error::Core(otaci_core::Error::InvalidDigest(
+                digest.to_string(),
+            )));
+        }
+
+        let url = format!(
+            "{}/v2/{}/blobs/{}",
+            image.base_url(self.plain_http),
+            image.repository,
+            digest
+        );
+        let resp = self
+            .send_with_auth(image, |c| {
+                let req = c.get(&url);
+                match range {
+                    Some(r) => req.header(RANGE, r),
+                    None => req,
+                }
+            })
+            .await?;
+        let resp = ensure_success_with_body(resp).await?;
+        Ok(BlobResponse::from_response(resp))
     }
 
     /// Push a blob if absent (`HEAD` check first, then `POST` + `PUT`).

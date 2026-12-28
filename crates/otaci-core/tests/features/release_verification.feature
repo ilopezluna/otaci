@@ -84,3 +84,28 @@ Feature: OTACI Release Verification
     When I verify the release at "2026-12-26T20:00:00Z" with current security version 13
     Then verification succeeds with matched key "release-key-2026"
     And verifying a tampered firmware blob fails with digest mismatch
+
+  Scenario: Valid streamVerification in FirmwareConfig passes verification and round-trips JSON
+    Given a trusted signing key "release-key-2026"
+    And a valid firmware manifest with security version 14 and 1 layer
+    And the firmware config has streamVerification type "rugix-bundle-hash" and digest "sha512-256:abcd1234"
+    And a release statement signed by "release-key-2026" expiring at "2027-03-26T19:00:00Z"
+    When I verify the release at "2026-12-26T20:00:00Z" with current security version 13
+    Then verification succeeds with matched key "release-key-2026"
+    And the serialized firmware config contains streamVerification type "rugix-bundle-hash" and digest "sha512-256:abcd1234"
+
+  Scenario: Empty streamVerification type is rejected
+    Given a trusted signing key "release-key-2026"
+    And a valid firmware manifest with security version 14 and 1 layer
+    And the firmware config has streamVerification type "" and digest "sha512-256:abcd1234"
+    And a release statement signed by "release-key-2026" expiring at "2027-03-26T19:00:00Z"
+    When I verify the release at "2026-12-26T20:00:00Z" with current security version 13
+    Then verification fails with error "invalid_stream_verification"
+
+  Scenario: Empty streamVerification digest is rejected
+    Given a trusted signing key "release-key-2026"
+    And a valid firmware manifest with security version 14 and 1 layer
+    And the firmware config has streamVerification type "rugix-bundle-hash" and digest ""
+    And a release statement signed by "release-key-2026" expiring at "2027-03-26T19:00:00Z"
+    When I verify the release at "2026-12-26T20:00:00Z" with current security version 13
+    Then verification fails with error "invalid_stream_verification"

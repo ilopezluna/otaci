@@ -12,8 +12,8 @@ use otaci_core::{
     HardwareSpec, HardwareTarget, ImageIndex, Keyring, OCI_IMAGE_INDEX_MEDIA_TYPE,
     OCI_IMAGE_MANIFEST_MEDIA_TYPE, OTACI_FIRMWARE_ARTIFACT_TYPE, OTACI_FIRMWARE_CONFIG_MEDIA_TYPE,
     Platform, ReleaseStatement, ResolvedTarget, SBOM_CYCLONEDX_MEDIA_TYPE, SBOM_SPDX_MEDIA_TYPE,
-    SupportMetadata, VEX_CSAF_MEDIA_TYPE, VEX_OPENVEX_MEDIA_TYPE, VerifiedRelease,
-    parse_rfc3339_unix, sign_release, verify_release,
+    StreamVerification, SupportMetadata, VEX_CSAF_MEDIA_TYPE, VEX_OPENVEX_MEDIA_TYPE,
+    VerifiedRelease, parse_rfc3339_unix, sign_release, verify_release,
 };
 use otaci_oci::{ImageRef, OciClient, Reference};
 use serde::Serialize;
@@ -59,6 +59,10 @@ pub struct PushArgs {
     pub support_until: Option<String>,
     #[arg(long)]
     pub security_contact: Option<String>,
+    #[arg(long, requires = "stream_verification_digest")]
+    pub stream_verification_type: Option<String>,
+    #[arg(long, requires = "stream_verification_type")]
+    pub stream_verification_digest: Option<String>,
 }
 
 pub struct VerifyArgs {
@@ -116,6 +120,17 @@ pub async fn push(client: &OciClient, args: PushArgs) -> Result<(), CliError> {
         }),
     };
 
+    let stream_verification = match (args.stream_verification_type, args.stream_verification_digest)
+    {
+        (Some(kind), Some(digest)) => {
+            if kind.trim().is_empty() || digest.trim().is_empty() {
+                return Err(otaci_core::Error::InvalidStreamVerification.into());
+            }
+            Some(StreamVerification { kind, digest })
+        }
+        _ => None,
+    };
+
     let revisions = args.revision.iter().cloned().collect();
     let config = FirmwareConfig {
         schema_version: 1,
@@ -127,6 +142,7 @@ pub async fn push(client: &OciClient, args: PushArgs) -> Result<(), CliError> {
         },
         updater: args.updater.clone(),
         support,
+        stream_verification,
     };
     let config_bytes = serde_json::to_vec(&config)?;
     let config_digest = client.push_blob(&image, &config_bytes).await?;
@@ -419,6 +435,12 @@ pub async fn inspect(client: &OciClient, args: InspectArgs) -> Result<(), CliErr
                 println!(
                     "    support: until={} contact={}",
                     sup.until, sup.security_contact
+                );
+            }
+            if let Some(ref sv) = t.config.stream_verification {
+                println!(
+                    "    streamVerification: type={} digest={}",
+                    sv.kind, sv.digest
                 );
             }
             for sig in &t.signatures {
