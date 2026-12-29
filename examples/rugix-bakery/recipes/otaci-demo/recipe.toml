@@ -1,2 +1,3 @@
 description = "Install otaci-agent, persistent OTACI state config, and QEMU DHCP networking"
+priority = -100
 dependencies = ["core/debian-grub-setup"]
