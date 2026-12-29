@@ -228,7 +228,7 @@ fn content_range_length(header: &str) -> Option<u64> {
     let (start_s, end_s) = range_spec.split_once('-')?;
     let start: u64 = start_s.parse().ok()?;
     let end: u64 = end_s.parse().ok()?;
-    (start <= end).then_some(end - start + 1)
+    end.checked_sub(start)?.checked_add(1)
 }
 
 async fn read_request_head(
@@ -295,11 +295,21 @@ fn status_reason(status: u16) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::RangeProxy;
+    use super::{RangeProxy, content_range_length};
     use otaci_core::sha256_digest;
     use otaci_oci::{Auth, ImageRef, OciClient};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn content_range_length_handles_valid_reversed_and_overflowing_bounds() {
+        assert_eq!(content_range_length("bytes 0-15/100"), Some(16));
+        assert_eq!(content_range_length("bytes 10-0/20"), None);
+        assert_eq!(
+            content_range_length(&format!("bytes 0-{}/100", u64::MAX)),
+            None
+        );
+    }
 
     async fn spawn_mock_upstream(
         handler: impl Fn(String) -> Vec<u8> + Send + Sync + 'static,
