@@ -1,16 +1,34 @@
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use otaci_core::{StreamVerification, verify_sha256_digest};
 use serde::{Deserialize, Serialize};
 
 use crate::state::AgentError;
 
-pub trait Updater {
+pub struct StreamSource<'a> {
+    pub url: &'a str,
+    pub verification: &'a StreamVerification,
+}
+
+pub trait Updater: Send + Sync {
     fn boot_id(&self) -> Result<String, AgentError>;
     fn active_slot(&self) -> Result<String, AgentError>;
     fn install(&self, bundle_path: &Path) -> Result<String, AgentError>;
+    /// Whether this updater supports streaming/delta installation for `verification_type`.
+    fn supports_stream(&self, _verification_type: &str) -> bool {
+        false
+    }
+    /// Install a firmware payload streamed via the loopback HTTP Range proxy.
+    ///
+    /// Implementations MUST verify the streamed payload against `source.verification.digest`
+    /// before committing the target slot.
+    fn install_stream(&self, _source: &StreamSource<'_>) -> Option<Result<String, AgentError>> {
+        None
+    }
     fn mark_good(&self) -> Result<(), AgentError>;
     fn mark_bad(&self) -> Result<(), AgentError>;
 }
@@ -31,6 +49,8 @@ struct MockSlots {
     boot_id: u64,
     #[serde(default = "default_true")]
     simulate_reboot: bool,
+    #[serde(default)]
+    stream_mode: bool,
     last_action: String,
     installs: u64,
 }
@@ -42,6 +62,7 @@ impl Default for MockSlots {
             pending_slot: None,
             boot_id: default_boot_id(),
             simulate_reboot: true,
+            stream_mode: false,
             last_action: "init".to_string(),
             installs: 0,
         }
@@ -119,6 +140,42 @@ impl Updater for MockUpdater {
         Ok(inactive.to_string())
     }
 
+    fn supports_stream(&self, verification_type: &str) -> bool {
+        self.load_slots()
+            .is_ok_and(|s| s.stream_mode && verification_type == "rugix-bundle-hash")
+    }
+
+    fn install_stream(&self, source: &StreamSource<'_>) -> Option<Result<String, AgentError>> {
+        let mut slots = match self.load_slots() {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        if !slots.stream_mode {
+            return None;
+        }
+        Some((|| {
+            if source.verification.kind.is_empty() || source.verification.digest.is_empty() {
+                return Err("empty streamVerification metadata".into());
+            }
+            let body = fetch_http_range(source.url, "bytes=0-15")?;
+            verify_sha256_digest(&body, &source.verification.digest)?;
+            let inactive = if slots.active_slot == "slot-a" {
+                "slot-b"
+            } else {
+                "slot-a"
+            };
+            let slot_dir = self.dir.join(inactive);
+            fs::create_dir_all(&slot_dir)?;
+            fs::write(slot_dir.join("bundle.bin"), &body)?;
+
+            slots.pending_slot = Some(inactive.to_string());
+            slots.installs += 1;
+            slots.last_action = "install_stream".to_string();
+            self.save_slots(&slots)?;
+            Ok(inactive.to_string())
+        })())
+    }
+
     fn mark_good(&self) -> Result<(), AgentError> {
         let mut slots = self.load_slots()?;
         if let Some(pending) = slots.pending_slot.take() {
@@ -140,6 +197,49 @@ impl Updater for MockUpdater {
         self.save_slots(&slots)?;
         Ok(())
     }
+}
+
+fn fetch_http_range(url: &str, range: &str) -> Result<Vec<u8>, AgentError> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("stream source URL must use http://")?;
+    let (host_port, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (rest, "/".to_string()),
+    };
+
+    // Exercise HEAD first, then fetch only the requested byte range.
+    let mut head_conn = TcpStream::connect(host_port)?;
+    write!(
+        head_conn,
+        "HEAD {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut head_raw = Vec::new();
+    head_conn.read_to_end(&mut head_raw)?;
+    if !head_raw.starts_with(b"HTTP/1.1 200") {
+        return Err(format!(
+            "unexpected HEAD response from local proxy: {}",
+            String::from_utf8_lossy(&head_raw)
+        )
+        .into());
+    }
+
+    let mut conn = TcpStream::connect(host_port)?;
+    write!(
+        conn,
+        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nRange: {range}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut raw = Vec::new();
+    conn.read_to_end(&mut raw)?;
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("malformed HTTP response from local proxy")?;
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    if !head.starts_with("HTTP/1.1 206") {
+        return Err(format!("expected 206 Partial Content from local proxy, got: {head}").into());
+    }
+    Ok(raw[header_end + 4..].to_vec())
 }
 
 /// Embedded Linux RAUC A/B updater backend.

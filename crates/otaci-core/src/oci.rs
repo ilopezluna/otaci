@@ -80,6 +80,13 @@ pub struct SupportMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamVerification {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirmwareConfig {
     #[serde(rename = "schemaVersion")]
     pub schema_version: u32,
@@ -90,6 +97,12 @@ pub struct FirmwareConfig {
     pub updater: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support: Option<SupportMetadata>,
+    #[serde(
+        default,
+        rename = "streamVerification",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stream_verification: Option<StreamVerification>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

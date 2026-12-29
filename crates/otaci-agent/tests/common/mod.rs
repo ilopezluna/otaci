@@ -6,8 +6,8 @@ use otaci_core::{
     ANNOTATION_HARDWARE_BOARD, ANNOTATION_UPDATER, DSSE_ENVELOPE_MEDIA_TYPE, Descriptor,
     FirmwareConfig, FirmwareManifest, HardwareSpec, ImageIndex, OCI_IMAGE_INDEX_MEDIA_TYPE,
     OCI_IMAGE_MANIFEST_MEDIA_TYPE, OTACI_FIRMWARE_ARTIFACT_TYPE, OTACI_FIRMWARE_CONFIG_MEDIA_TYPE,
-    Platform, ReleaseStatement, SBOM_CYCLONEDX_MEDIA_TYPE, SigningKey, SupportMetadata,
-    sha256_digest, sign_release,
+    Platform, ReleaseStatement, SBOM_CYCLONEDX_MEDIA_TYPE, SigningKey, StreamVerification,
+    SupportMetadata, sha256_digest, sign_release,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,6 +25,9 @@ pub struct RegistryState {
     pub manifests: HashMap<(String, String), StoredManifest>,
     pub referrers: HashMap<(String, String), Vec<Descriptor>>,
     pub blob_gets: usize,
+    pub blob_full_gets: HashMap<String, usize>,
+    pub blob_range_gets: HashMap<String, usize>,
+    pub blob_heads: HashMap<String, usize>,
 }
 
 pub struct MockRegistry {
@@ -71,6 +74,28 @@ impl MockRegistry {
         signing_key: &SigningKey,
         key_id: &str,
     ) -> (Vec<u8>, String) {
+        self.seed_release_with_stream(
+            repo,
+            tag,
+            version,
+            security_version,
+            signing_key,
+            key_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn seed_release_with_stream(
+        &self,
+        repo: &str,
+        tag: &str,
+        version: &str,
+        security_version: u64,
+        signing_key: &SigningKey,
+        key_id: &str,
+        stream_verification: Option<StreamVerification>,
+    ) -> (Vec<u8>, String) {
         let fw_bytes = format!("OTACI-AGENT-BUNDLE-{version}-sec-{security_version}").into_bytes();
         let fw_digest = sha256_digest(&fw_bytes);
 
@@ -87,6 +112,7 @@ impl MockRegistry {
                 until: "2031-12-31".into(),
                 security_contact: "mailto:security@acme-iot.example".into(),
             }),
+            stream_verification,
         };
         let cfg_bytes = serde_json::to_vec(&config).unwrap();
         let cfg_digest = sha256_digest(&cfg_bytes);
@@ -285,6 +311,7 @@ struct HttpRequest {
     method: String,
     path: String,
     query: HashMap<String, String>,
+    headers: HashMap<String, String>,
 }
 
 async fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
@@ -304,7 +331,8 @@ async fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
     }
 
     let head = String::from_utf8_lossy(&buf[..header_end]);
-    let first = head.split("\r\n").next()?;
+    let mut lines = head.split("\r\n");
+    let first = lines.next()?;
     let mut parts = first.split_whitespace();
     let method = parts.next()?.to_string();
     let raw_target = parts.next()?;
@@ -322,10 +350,18 @@ async fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         None => (raw_target.to_string(), HashMap::new()),
     };
 
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
     Some(HttpRequest {
         method,
         path,
         query,
+        headers,
     })
 }
 
@@ -378,26 +414,64 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<Mutex<RegistryState>>) {
     if let Some((repo_part, digest)) = req.path.split_once("/blobs/")
         && repo_part.starts_with("/v2/")
     {
+        let has_range = !is_head && req.headers.contains_key("range");
         let blob = {
             let mut st = state.lock().unwrap();
-            if !is_head {
+            if is_head {
+                *st.blob_heads.entry(digest.to_string()).or_default() += 1;
+            } else {
                 st.blob_gets += 1;
+                if has_range {
+                    *st.blob_range_gets.entry(digest.to_string()).or_default() += 1;
+                } else {
+                    *st.blob_full_gets.entry(digest.to_string()).or_default() += 1;
+                }
             }
             st.blobs.get(digest).cloned()
         };
         match blob {
             Some(bytes) => {
-                write_response(
-                    &mut stream,
-                    "200 OK",
-                    &[
-                        ("Content-Type", "application/octet-stream".into()),
-                        ("Docker-Content-Digest", digest.to_string()),
-                    ],
-                    &bytes,
-                    is_head,
-                )
-                .await;
+                if !is_head && let Some(range) = req.headers.get("range") {
+                    if let Some((start, end)) = parse_byte_range(range, bytes.len()) {
+                        let slice = &bytes[start..=end];
+                        let content_range = format!("bytes {start}-{end}/{}", bytes.len());
+                        write_response(
+                            &mut stream,
+                            "206 Partial Content",
+                            &[
+                                ("Content-Type", "application/octet-stream".into()),
+                                ("Accept-Ranges", "bytes".into()),
+                                ("Content-Range", content_range),
+                                ("Docker-Content-Digest", digest.to_string()),
+                            ],
+                            slice,
+                            false,
+                        )
+                        .await;
+                    } else {
+                        write_response(
+                            &mut stream,
+                            "416 Range Not Satisfiable",
+                            &[("Content-Range", format!("bytes */{}", bytes.len()))],
+                            b"",
+                            false,
+                        )
+                        .await;
+                    }
+                } else {
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        &[
+                            ("Content-Type", "application/octet-stream".into()),
+                            ("Accept-Ranges", "bytes".into()),
+                            ("Docker-Content-Digest", digest.to_string()),
+                        ],
+                        &bytes,
+                        is_head,
+                    )
+                    .await;
+                }
             }
             None => {
                 write_response(&mut stream, "404 Not Found", &[], b"not found", is_head).await;
@@ -469,4 +543,19 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<Mutex<RegistryState>>) {
     }
 
     write_response(&mut stream, "404 Not Found", &[], b"unknown route", is_head).await;
+}
+
+fn parse_byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
+    let spec = header.strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start: usize = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<usize>().ok()?.min(total - 1)
+    };
+    (start <= end).then_some((start, end))
 }

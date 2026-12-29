@@ -80,3 +80,23 @@ Feature: OTACI CLI Release, Audit, and Pull Workflow
     When I run otaci pull on "acme/gateway-x1:v1.4.0" for board "raspberrypi4-64" with min security version 13
     Then the last CLI command succeeds
     And the pulled firmware file matches the original firmware bytes
+
+  Scenario: Push with streamVerification flags stores metadata and inspect reports it
+    Given a running mock OCI registry
+    And a temporary workspace with a firmware image and CycloneDX SBOM
+    When I run otaci keygen for key "release-key-2026"
+    And I run otaci push with stream verification type "rugix-bundle-hash" and digest "sha512-256:deadbeef" to "acme/gateway-x1:v1.5.0"
+    Then the last CLI command succeeds
+    When I run otaci inspect with json output on "acme/gateway-x1:v1.5.0"
+    Then the last CLI command succeeds
+    And the inspect JSON contains streamVerification type "rugix-bundle-hash" and digest "sha512-256:deadbeef"
+    When I run otaci inspect on "acme/gateway-x1:v1.5.0"
+    Then the last CLI command succeeds
+    And the inspect text output contains "streamVerification: type=rugix-bundle-hash digest=sha512-256:deadbeef"
+
+  Scenario: Push fails when only one streamVerification flag is provided
+    Given a running mock OCI registry
+    And a temporary workspace with a firmware image and CycloneDX SBOM
+    When I run otaci keygen for key "release-key-2026"
+    And I run otaci push with only stream verification type "rugix-bundle-hash" to "acme/gateway-x1:v1.5.0"
+    Then the last CLI command fails

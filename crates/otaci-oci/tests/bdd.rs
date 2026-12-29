@@ -28,6 +28,8 @@ struct OciWorld {
     referrers_result: Vec<Descriptor>,
     stream_result: Option<Result<u64, Error>>,
     pull_verified: bool,
+    blob_head_meta: Option<(u16, Option<u64>, Option<String>)>,
+    blob_range_result: Option<(u16, Option<String>, Vec<u8>)>,
 }
 
 impl std::fmt::Debug for OciWorld {
@@ -83,6 +85,7 @@ impl OciWorld {
                 until: "2031-12-31".into(),
                 security_contact: "mailto:security@acme-iot.example".into(),
             }),
+            stream_verification: None,
         };
         let config_bytes = serde_json::to_vec(&config).unwrap();
         let config_digest = client.push_blob(&image, &config_bytes).await.unwrap();
@@ -431,6 +434,56 @@ fn assert_head_matches(w: &mut OciWorld) {
 fn assert_head_changed(w: &mut OciWorld) {
     assert_ne!(w.head_digest, w.previous_manifest_digest);
     assert_eq!(w.head_digest, w.firmware_manifest_digest);
+}
+
+#[when("I HEAD the firmware blob")]
+async fn head_firmware_blob(w: &mut OciWorld) {
+    let image = w.image_ref("acme/gateway-x1:v1.4.0");
+    let client = w.client().clone();
+    let resp = client
+        .head_blob(&image, &w.firmware_blob_digest)
+        .await
+        .unwrap();
+    w.blob_head_meta = Some((resp.status, resp.content_length, resp.accept_ranges));
+}
+
+#[then(regex = r#"^the blob HEAD response has status (\d+) and full Content-Length and Accept-Ranges "([^"]+)"$"#)]
+fn assert_blob_head(w: &mut OciWorld, status: u16, accept_ranges: String) {
+    let (actual_status, content_length, actual_accept) = w.blob_head_meta.as_ref().unwrap();
+    assert_eq!(*actual_status, status);
+    assert_eq!(*content_length, Some(w.firmware_blob.len() as u64));
+    assert_eq!(actual_accept.as_deref(), Some(accept_ranges.as_str()));
+}
+
+#[when(regex = r#"^I GET the firmware blob with Range "([^"]+)"$"#)]
+async fn get_firmware_blob_range(w: &mut OciWorld, range: String) {
+    let image = w.image_ref("acme/gateway-x1:v1.4.0");
+    let client = w.client().clone();
+    let resp = client
+        .get_blob_range(&image, &w.firmware_blob_digest, Some(&range))
+        .await
+        .unwrap();
+    let status = resp.status;
+    let content_range = resp.content_range.clone();
+    let bytes = resp.bytes().await.unwrap();
+    w.blob_range_result = Some((status, content_range, bytes));
+}
+
+#[then(regex = r#"^the blob Range response has status (\d+) and exact bytes (\d+)\.\.(\d+) and matching Content-Range$"#)]
+fn assert_blob_range(w: &mut OciWorld, status: u16, start: usize, end_excl: usize) {
+    let (actual_status, content_range, bytes) = w.blob_range_result.as_ref().unwrap();
+    assert_eq!(*actual_status, status);
+    assert_eq!(bytes.as_slice(), &w.firmware_blob[start..end_excl]);
+    let expected_cr = format!("bytes {start}-{}/{}", end_excl - 1, w.firmware_blob.len());
+    assert_eq!(content_range.as_deref(), Some(expected_cr.as_str()));
+}
+
+#[then(regex = r#"^the blob Range response has status (\d+) and unsatisfiable Content-Range$"#)]
+fn assert_blob_range_unsatisfiable(w: &mut OciWorld, status: u16) {
+    let (actual_status, content_range, _) = w.blob_range_result.as_ref().unwrap();
+    assert_eq!(*actual_status, status);
+    let expected_cr = format!("bytes */{}", w.firmware_blob.len());
+    assert_eq!(content_range.as_deref(), Some(expected_cr.as_str()));
 }
 
 #[tokio::main(flavor = "current_thread")]

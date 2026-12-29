@@ -237,5 +237,11 @@ pub fn verify_release(
         });
     }
 
+    if let Some(ref sv) = config.stream_verification
+        && (sv.kind.trim().is_empty() || sv.digest.trim().is_empty())
+    {
+        return Err(Error::InvalidStreamVerification);
+    }
+
     Ok(VerifiedRelease { keyid, statement })
 }

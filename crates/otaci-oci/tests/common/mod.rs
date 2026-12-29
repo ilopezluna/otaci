@@ -310,17 +310,47 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<Mutex<RegistryState>>, ad
         let blob = state.lock().unwrap().blobs.get(digest).cloned();
         match blob {
             Some(bytes) => {
-                write_response(
-                    &mut stream,
-                    "200 OK",
-                    &[
-                        ("Content-Type", "application/octet-stream".into()),
-                        ("Docker-Content-Digest", digest.to_string()),
-                    ],
-                    &bytes,
-                    is_head,
-                )
-                .await;
+                if !is_head && let Some(range) = req.headers.get("range") {
+                    if let Some((start, end)) = parse_byte_range(range, bytes.len()) {
+                        let slice = &bytes[start..=end];
+                        let content_range = format!("bytes {start}-{end}/{}", bytes.len());
+                        write_response(
+                            &mut stream,
+                            "206 Partial Content",
+                            &[
+                                ("Content-Type", "application/octet-stream".into()),
+                                ("Accept-Ranges", "bytes".into()),
+                                ("Content-Range", content_range),
+                                ("Docker-Content-Digest", digest.to_string()),
+                            ],
+                            slice,
+                            false,
+                        )
+                        .await;
+                    } else {
+                        write_response(
+                            &mut stream,
+                            "416 Range Not Satisfiable",
+                            &[("Content-Range", format!("bytes */{}", bytes.len()))],
+                            b"",
+                            false,
+                        )
+                        .await;
+                    }
+                } else {
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        &[
+                            ("Content-Type", "application/octet-stream".into()),
+                            ("Accept-Ranges", "bytes".into()),
+                            ("Docker-Content-Digest", digest.to_string()),
+                        ],
+                        &bytes,
+                        is_head,
+                    )
+                    .await;
+                }
             }
             None => {
                 write_response(&mut stream, "404 Not Found", &[], b"not found", is_head).await;
@@ -449,4 +479,19 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<Mutex<RegistryState>>, ad
     }
 
     write_response(&mut stream, "404 Not Found", &[], b"unknown route", is_head).await;
+}
+
+fn parse_byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
+    let spec = header.strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start: usize = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<usize>().ok()?.min(total - 1)
+    };
+    (start <= end).then_some((start, end))
 }

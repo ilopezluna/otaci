@@ -5,7 +5,7 @@ mod reference;
 use std::fmt;
 
 pub use auth::Auth;
-pub use client::OciClient;
+pub use client::{BlobResponse, OciClient};
 pub use reference::{ImageRef, Reference, Scheme};
 
 #[derive(Debug)]

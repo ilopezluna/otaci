@@ -9,8 +9,9 @@ use otaci_core::{
     Descriptor, DsseEnvelope, Error, FirmwareConfig, FirmwareManifest, HardwareSpec,
     HardwareTarget, ImageIndex, Keyring, OCI_IMAGE_INDEX_MEDIA_TYPE, OCI_IMAGE_MANIFEST_MEDIA_TYPE,
     OTACI_FIRMWARE_ARTIFACT_TYPE, OTACI_FIRMWARE_CONFIG_MEDIA_TYPE, OTACI_RELEASE_PAYLOAD_TYPE,
-    Platform, ReleaseStatement, ResolvedTarget, SupportMetadata, VerifiedRelease,
-    parse_rfc3339_unix, sha256_digest, sign_release, verify_release, verify_sha256_digest,
+    Platform, ReleaseStatement, ResolvedTarget, StreamVerification, SupportMetadata,
+    VerifiedRelease, parse_rfc3339_unix, sha256_digest, sign_release, verify_release,
+    verify_sha256_digest,
 };
 
 #[derive(Debug, Default, World)]
@@ -72,6 +73,7 @@ fn valid_manifest(w: &mut OtaciWorld, security_version: u64, layers_count: usize
             until: "2031-12-31".into(),
             security_contact: "mailto:security@acme-iot.example".into(),
         }),
+        stream_verification: None,
     };
     let config_bytes = serde_json::to_vec(&config).unwrap();
 
@@ -109,6 +111,12 @@ fn valid_manifest(w: &mut OtaciWorld, security_version: u64, layers_count: usize
     w.manifest = Some(manifest);
     w.config = Some(config);
     w.blob_bytes = blob;
+}
+
+#[given(regex = r#"^the firmware config has streamVerification type "([^"]*)" and digest "([^"]*)"$"#)]
+fn set_stream_verification(w: &mut OtaciWorld, kind: String, digest: String) {
+    let cfg = w.config.as_mut().unwrap();
+    cfg.stream_verification = Some(StreamVerification { kind, digest });
 }
 
 #[given(regex = r#"^a release statement signed by "([^"]+)" expiring at "([^"]+)"$"#)]
@@ -243,6 +251,7 @@ fn assert_verify_err(w: &mut OtaciWorld, expected_kind: String) {
         "missing_sbom_digest" => matches!(err, Error::MissingSbomDigest),
         "signature_expired" => matches!(err, Error::SignatureExpired { .. }),
         "security_version_downgrade" => matches!(err, Error::SecurityVersionDowngrade { .. }),
+        "invalid_stream_verification" => matches!(err, Error::InvalidStreamVerification),
         other => panic!("unknown expected error kind: {other}"),
     };
     assert!(matches, "expected {expected_kind}, got {err:?}");
@@ -261,6 +270,17 @@ fn assert_tampered_blob_fails(w: &mut OtaciWorld) {
     tampered[0] ^= 0xff;
     let err = verify_sha256_digest(&tampered, expected).expect_err("tampered blob must fail");
     assert!(matches!(err, Error::DigestMismatch { .. }));
+}
+
+#[then(regex = r#"^the serialized firmware config contains streamVerification type "([^"]+)" and digest "([^"]+)"$"#)]
+fn assert_serialized_stream_verification(w: &mut OtaciWorld, kind: String, digest: String) {
+    let cfg = w.config.as_ref().unwrap();
+    let json = serde_json::to_vec(cfg).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(v["streamVerification"]["type"], kind);
+    assert_eq!(v["streamVerification"]["digest"], digest);
+    let roundtrip: FirmwareConfig = serde_json::from_slice(&json).unwrap();
+    assert_eq!(&roundtrip, cfg);
 }
 
 #[given(regex = r#"^a multi-board OCI Image Index with rpi4 rev 1\.2, rpi4 rev 1\.4, and x86_64 mock$"#)]

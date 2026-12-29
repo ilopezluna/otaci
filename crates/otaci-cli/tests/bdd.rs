@@ -256,6 +256,92 @@ async fn run_push_no_sbom(w: &mut CliWorld, target: String) {
     w.run_cli(args).await;
 }
 
+#[when(regex = r#"^I run otaci push with stream verification type "([^"]+)" and digest "([^"]+)" to "([^"]+)"$"#)]
+async fn run_push_with_stream_verification(
+    w: &mut CliWorld,
+    sv_type: String,
+    sv_digest: String,
+    target: String,
+) {
+    let args = vec![
+        "push".into(),
+        w.full_ref(&target),
+        "--plain-http".into(),
+        "--firmware".into(),
+        w.firmware_path.display().to_string(),
+        "--sbom".into(),
+        w.sbom_path.display().to_string(),
+        "--key".into(),
+        w.key_path.display().to_string(),
+        "--key-id".into(),
+        w.key_id.clone(),
+        "--version".into(),
+        "1.5.0".into(),
+        "--security-version".into(),
+        "15".into(),
+        "--board".into(),
+        "raspberrypi4-64".into(),
+        "--stream-verification-type".into(),
+        sv_type,
+        "--stream-verification-digest".into(),
+        sv_digest,
+    ];
+    w.run_cli(args).await;
+}
+
+#[when(regex = r#"^I run otaci push with only stream verification type "([^"]+)" to "([^"]+)"$"#)]
+async fn run_push_only_sv_type(w: &mut CliWorld, sv_type: String, target: String) {
+    let args = vec![
+        "push".into(),
+        w.full_ref(&target),
+        "--plain-http".into(),
+        "--firmware".into(),
+        w.firmware_path.display().to_string(),
+        "--sbom".into(),
+        w.sbom_path.display().to_string(),
+        "--key".into(),
+        w.key_path.display().to_string(),
+        "--key-id".into(),
+        w.key_id.clone(),
+        "--version".into(),
+        "1.5.0".into(),
+        "--security-version".into(),
+        "15".into(),
+        "--board".into(),
+        "raspberrypi4-64".into(),
+        "--stream-verification-type".into(),
+        sv_type,
+    ];
+    w.run_cli(args).await;
+}
+
+#[when(regex = r#"^I run otaci inspect on "([^"]+)"$"#)]
+async fn run_inspect_text(w: &mut CliWorld, target: String) {
+    let args = vec![
+        "inspect".into(),
+        w.full_ref(&target),
+        "--plain-http".into(),
+    ];
+    w.run_cli(args).await;
+}
+
+#[then(regex = r#"^the inspect JSON contains streamVerification type "([^"]+)" and digest "([^"]+)"$"#)]
+fn check_inspect_stream_verification_json(w: &mut CliWorld, sv_type: String, sv_digest: String) {
+    let json: serde_json::Value = serde_json::from_str(&w.last_stdout()).unwrap();
+    let sv = &json["targets"][0]["config"]["streamVerification"];
+    assert_eq!(sv["type"], sv_type, "unexpected inspect JSON: {json}");
+    assert_eq!(sv["digest"], sv_digest, "unexpected inspect JSON: {json}");
+}
+
+#[then(regex = r#"^the inspect text output contains "([^"]+)"$"#)]
+fn check_inspect_text_contains(w: &mut CliWorld, needle: String) {
+    let stdout = w.last_stdout();
+    assert!(
+        stdout.contains(&needle),
+        "expected inspect output to contain {needle:?}, got:\n{stdout}"
+    );
+}
+
 #[when(regex = r#"^I run otaci inspect with json output on "([^"]+)"$"#)]
 async fn run_inspect_json(w: &mut CliWorld, target: String) {
     let args = vec![

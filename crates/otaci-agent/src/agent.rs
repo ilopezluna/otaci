@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -12,8 +13,9 @@ use otaci_core::{
 };
 use otaci_oci::{ImageRef, OciClient, Reference};
 
+use crate::proxy::RangeProxy;
 use crate::state::{AgentError, AgentState, PendingUpdate};
-use crate::updater::Updater;
+use crate::updater::{StreamSource, Updater};
 
 pub struct AgentConfig {
     pub reference: String,
@@ -28,7 +30,7 @@ pub struct AgentConfig {
 /// - Phase B: poll `HEAD` digest; if changed, verify DSSE + anti-downgrade, stream blob, install.
 pub async fn run_once(
     client: &OciClient,
-    updater: &dyn Updater,
+    updater: &Arc<dyn Updater>,
     cfg: &AgentConfig,
 ) -> Result<(), AgentError> {
     let image = ImageRef::parse(&cfg.reference)?;
@@ -161,28 +163,61 @@ pub async fn run_once(
         .first()
         .ok_or(otaci_core::Error::EmptyLayers)?;
 
-    let tmp_bundle = temp_bundle_path(&cfg.state_file);
-    if let Some(parent) = tmp_bundle.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    let mut tmp_file = File::create(&tmp_bundle)?;
-    let stream_res = client
-        .pull_blob_streaming(&image, &fw_layer.digest, &mut tmp_file)
-        .await;
-    drop(tmp_file);
-
-    if let Err(err) = stream_res {
-        let _ = fs::remove_file(&tmp_bundle);
-        return Err(err.into());
-    }
-
     let install_boot_id = updater.boot_id()?;
-    let install_res = updater.install(&tmp_bundle);
-    let _ = fs::remove_file(&tmp_bundle);
-    let target_slot = install_res?;
+    let streamed_slot = if let Some(sv) = config
+        .stream_verification
+        .clone()
+        .filter(|sv| updater.supports_stream(&sv.kind))
+    {
+        let proxy =
+            RangeProxy::start(client.clone(), image.clone(), fw_layer.digest.clone()).await?;
+        let proxy_url = proxy.url();
+        let updater_clone = Arc::clone(updater);
+        let res = tokio::task::spawn_blocking(move || {
+            let source = StreamSource {
+                url: &proxy_url,
+                verification: &sv,
+            };
+            updater_clone.install_stream(&source)
+        })
+        .await
+        .map_err(|e| format!("streaming install task failed: {e}"))?;
+        proxy.shutdown().await;
+        match res {
+            Some(Ok(slot)) => Some(slot),
+            Some(Err(err)) => return Err(err),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let target_slot = match streamed_slot {
+        Some(slot) => slot,
+        None => {
+            let tmp_bundle = temp_bundle_path(&cfg.state_file);
+            if let Some(parent) = tmp_bundle.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+
+            let mut tmp_file = File::create(&tmp_bundle)?;
+            let stream_res = client
+                .pull_blob_streaming(&image, &fw_layer.digest, &mut tmp_file)
+                .await;
+            drop(tmp_file);
+
+            if let Err(err) = stream_res {
+                let _ = fs::remove_file(&tmp_bundle);
+                return Err(err.into());
+            }
+
+            let install_res = updater.install(&tmp_bundle);
+            let _ = fs::remove_file(&tmp_bundle);
+            install_res?
+        }
+    };
 
     state.pending_update = Some(PendingUpdate {
         digest: remote_digest.clone(),
