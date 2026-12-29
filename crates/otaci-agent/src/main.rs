@@ -13,12 +13,13 @@ use otaci_core::HardwareTarget;
 use otaci_oci::{Auth, OciClient};
 
 use crate::agent::AgentConfig;
-use crate::updater::{MockUpdater, RaucUpdater, Updater};
+use crate::updater::{MockUpdater, RaucUpdater, RugixUpdater, Updater};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum UpdaterKind {
     Mock,
     Rauc,
+    Rugix,
 }
 
 #[derive(Parser)]
@@ -112,6 +113,7 @@ async fn main() -> ExitCode {
     let updater: Arc<dyn Updater> = match cli.updater {
         UpdaterKind::Mock => Arc::new(MockUpdater::new(cli.mock_dir)),
         UpdaterKind::Rauc => Arc::new(RaucUpdater),
+        UpdaterKind::Rugix => Arc::new(RugixUpdater::new()),
     };
 
     let cfg = AgentConfig {
