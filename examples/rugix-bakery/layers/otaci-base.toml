@@ -1,0 +1,11 @@
+parent = "core/debian-trixie"
+
+recipes = [
+    "core/debian-grub-setup",
+    "core/rugix-ctrl",
+    "core/ssh",
+    "otaci-demo",
+]
+
+[parameters."core/rugix-ctrl"]
+version = "container"

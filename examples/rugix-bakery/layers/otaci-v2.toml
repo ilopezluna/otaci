@@ -1,0 +1,6 @@
+parent = "otaci-base"
+
+recipes = ["otaci-version"]
+
+[parameters.otaci-version]
+version = "2.0.0"

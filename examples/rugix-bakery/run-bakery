@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DOCKER="${DOCKER:-docker}"
+DOCKER_FLAGS="${DOCKER_FLAGS:-}"
+RUGIX_VERSION="${RUGIX_VERSION:-v0.9.6}"
+RUGIX_BAKERY_IMAGE="${RUGIX_BAKERY_IMAGE:-ghcr.io/rugix/rugix-bakery:${RUGIX_VERSION}}"
+RUGIX_CACHE_VOLUME="${RUGIX_CACHE_VOLUME:-rugix-build-cache}"
+
+if ! "$DOCKER" image inspect "${RUGIX_BAKERY_IMAGE}" >/dev/null 2>&1; then
+    "$DOCKER" pull "${RUGIX_BAKERY_IMAGE}" >&2
+fi
+
+if [ -t 0 ] && [ -t 1 ]; then
+    DOCKER_FLAGS="${DOCKER_FLAGS} -it"
+fi
+
+if [ -n "${RUGIX_CACHE_VOLUME}" ]; then
+    if ! "$DOCKER" volume inspect "${RUGIX_CACHE_VOLUME}" >/dev/null 2>&1; then
+        "$DOCKER" volume create "${RUGIX_CACHE_VOLUME}" >/dev/null
+    fi
+    DOCKER_FLAGS="${DOCKER_FLAGS} -v ${RUGIX_CACHE_VOLUME}:/run/rugix/bakery/cache"
+fi
+
+# shellcheck disable=SC2086
+exec "$DOCKER" run --rm --privileged \
+    $DOCKER_FLAGS \
+    -v "$(pwd)":/project \
+    -v /dev:/dev \
+    -e SOURCE_DATE_EPOCH \
+    "${RUGIX_BAKERY_IMAGE}" \
+    "$@"
