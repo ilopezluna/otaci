@@ -51,6 +51,9 @@ struct AgentWorld {
     keyring_path: PathBuf,
     state_file: PathBuf,
     mock_dir: PathBuf,
+    rugix_bin_dir: Option<PathBuf>,
+    rugix_state_dir: Option<PathBuf>,
+    boot_id_file: Option<PathBuf>,
     last_output: Option<Output>,
 }
 
@@ -99,6 +102,45 @@ impl AgentWorld {
             let bin = env!("CARGO_BIN_EXE_otaci-agent");
             Command::new(bin)
                 .args(&args)
+                .output()
+                .expect("failed to execute otaci-agent binary")
+        })
+        .await
+        .unwrap();
+        self.last_output = Some(output);
+    }
+
+    async fn run_agent_rugix(&mut self, healthcheck: Option<&str>) {
+        let addr = self.registry.as_ref().unwrap().addr;
+        let mut args = vec![
+            "--reference".into(),
+            format!("{addr}/{}", self.reference),
+            "--plain-http".into(),
+            "--board".into(),
+            "raspberrypi4-64".into(),
+            "--keyring".into(),
+            self.keyring_path.display().to_string(),
+            "--state-file".into(),
+            self.state_file.display().to_string(),
+            "--updater".into(),
+            "rugix".into(),
+            "--once".into(),
+        ];
+        if let Some(cmd) = healthcheck {
+            args.push("--healthcheck-cmd".into());
+            args.push(cmd.into());
+        }
+
+        let bin_dir = self.rugix_bin_dir.clone().unwrap();
+        let boot_id_file = self.boot_id_file.clone().unwrap();
+        let rugix_bin = bin_dir.join("rugix-ctrl");
+
+        let output = tokio::task::spawn_blocking(move || {
+            let bin = env!("CARGO_BIN_EXE_otaci-agent");
+            Command::new(bin)
+                .args(&args)
+                .env("OTACI_RUGIX_CTRL", rugix_bin)
+                .env("OTACI_BOOT_ID_FILE", boot_id_file)
                 .output()
                 .expect("failed to execute otaci-agent binary")
         })
@@ -459,6 +501,263 @@ fn assert_no_mark_good(w: &mut AgentWorld, active: String) {
     assert_ne!(
         slots["last_action"], "mark_good",
         "mark_good must not be called after automatic bootloader rollback"
+    );
+}
+
+#[given(regex = r#"^a fake rugix-ctrl binary on PATH with active group "([^"]+)"$"#)]
+fn setup_fake_rugix_ctrl(w: &mut AgentWorld, active_group: String) {
+    let ws_dir = w.ws.as_ref().unwrap().dir.clone();
+    let bin_dir = ws_dir.join("bin");
+    let state_dir = ws_dir.join("rugix-state");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    fs::write(state_dir.join("active"), &active_group).unwrap();
+    fs::write(state_dir.join("default"), &active_group).unwrap();
+    let boot_id_file = ws_dir.join("boot_id");
+    fs::write(&boot_id_file, "boot-1\n").unwrap();
+
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+STATE_DIR="{}"
+BOOT_ID_FILE="{}"
+AGENT_STATE_FILE="{}"
+if [ "$1" = "system" ] && [ "$2" = "info" ]; then
+  ACTIVE=$(cat "$STATE_DIR/active")
+  DEFAULT=$(cat "$STATE_DIR/default")
+  printf '{{"boot":{{"activeGroup":"%s","defaultGroup":"%s","groups":{{"a":{{}},"b":{{}}}}}}}}\n' "$ACTIVE" "$DEFAULT"
+  exit 0
+fi
+if [ "$1" = "system" ] && [ "$2" = "commit" ]; then
+  cp "$STATE_DIR/active" "$STATE_DIR/default"
+  echo "committed" > "$STATE_DIR/commit"
+  exit 0
+fi
+if [ "$1" = "system" ] && [ "$2" = "reboot" ]; then
+  if ! grep -q '"failed_digest": "sha256:' "$AGENT_STATE_FILE"; then
+    echo "state.json missing persisted failed_digest before system reboot" >&2
+    exit 1
+  fi
+  cp "$STATE_DIR/default" "$STATE_DIR/active"
+  rm -f "$STATE_DIR/try_next"
+  echo "boot-rebooted" > "$BOOT_ID_FILE"
+  echo "rebooted" > "$STATE_DIR/reboot"
+  exit 0
+fi
+if [ "$1" = "update" ] && [ "$2" = "install" ]; then
+  ACTIVE=$(cat "$STATE_DIR/active")
+  DEFAULT=$(cat "$STATE_DIR/default")
+  if [ "$ACTIVE" != "$DEFAULT" ]; then
+    echo "system needs to be committed before installing an update" >&2
+    exit 1
+  fi
+  printf '%s\n' "$@" > "$STATE_DIR/install_args"
+  shift 2
+  REBOOT=""
+  BOOT_GROUP=""
+  BUNDLE_HASH=""
+  URL=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reboot)
+        REBOOT="$2"
+        shift 2
+        ;;
+      --boot-group)
+        BOOT_GROUP="$2"
+        shift 2
+        ;;
+      --bundle-hash)
+        BUNDLE_HASH="$2"
+        shift 2
+        ;;
+      *)
+        URL="$1"
+        shift
+        ;;
+    esac
+  done
+  HTTP_CODE=$(curl -sS -r 0-15 -o "$STATE_DIR/fetched.bin" -w "%{{http_code}}" "$URL")
+  if [ "$HTTP_CODE" != "206" ]; then
+    echo "expected 206 from Range proxy, got $HTTP_CODE" >&2
+    exit 1
+  fi
+  case "$BUNDLE_HASH" in
+    sha256:*)
+      EXPECTED="${{BUNDLE_HASH#sha256:}}"
+      if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL=$(sha256sum "$STATE_DIR/fetched.bin" | awk '{{print $1}}')
+      else
+        ACTUAL=$(shasum -a 256 "$STATE_DIR/fetched.bin" | awk '{{print $1}}')
+      fi
+      if [ "$ACTUAL" != "$EXPECTED" ]; then
+        echo "bundle hash mismatch: expected $EXPECTED got $ACTUAL" >&2
+        exit 1
+      fi
+      ;;
+  esac
+  case "$REBOOT" in
+    set|yes|deferred)
+      if [ -z "$BOOT_GROUP" ]; then
+        echo "missing --boot-group for --reboot $REBOOT" >&2
+        exit 1
+      fi
+      printf '%s' "$BOOT_GROUP" > "$STATE_DIR/try_next"
+      ;;
+    no)
+      ;;
+    *)
+      echo "unexpected --reboot mode: $REBOOT" >&2
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
+echo "unexpected rugix-ctrl args: $*" >&2
+exit 1
+"#,
+        state_dir.display(),
+        boot_id_file.display(),
+        w.state_file.display()
+    );
+
+    let script_path = bin_dir.join("rugix-ctrl");
+    fs::write(&script_path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    w.rugix_bin_dir = Some(bin_dir);
+    w.rugix_state_dir = Some(state_dir);
+    w.boot_id_file = Some(boot_id_file);
+}
+
+#[when("I run otaci-agent --once with rugix updater")]
+async fn run_once_rugix(w: &mut AgentWorld) {
+    w.run_agent_rugix(None).await;
+}
+
+#[when(regex = r#"^I run otaci-agent --once with rugix updater and healthcheck "([^"]+)"$"#)]
+async fn run_once_rugix_healthcheck(w: &mut AgentWorld, cmd: String) {
+    w.run_agent_rugix(Some(&cmd)).await;
+}
+
+#[when("the Rugix device reboots")]
+fn reboot_rugix_device(w: &mut AgentWorld) {
+    let state_dir = w.rugix_state_dir.as_ref().unwrap();
+    let try_next = state_dir.join("try_next");
+    let next_group = if try_next.exists() {
+        let g = fs::read_to_string(&try_next).unwrap();
+        let _ = fs::remove_file(&try_next);
+        g
+    } else {
+        fs::read_to_string(state_dir.join("default")).unwrap()
+    };
+    fs::write(state_dir.join("active"), next_group.trim()).unwrap();
+    let boot_id_file = w.boot_id_file.as_ref().unwrap();
+    let current = fs::read_to_string(boot_id_file).unwrap_or_default();
+    fs::write(boot_id_file, format!("{}-next\n", current.trim())).unwrap();
+}
+
+#[when(regex = r#"^the device reboots into rugix group "([^"]+)"$"#)]
+fn reboot_into_rugix_group(w: &mut AgentWorld, group: String) {
+    let state_dir = w.rugix_state_dir.as_ref().unwrap();
+    let _ = fs::remove_file(state_dir.join("try_next"));
+    fs::write(state_dir.join("active"), &group).unwrap();
+    let boot_id_file = w.boot_id_file.as_ref().unwrap();
+    let current = fs::read_to_string(boot_id_file).unwrap_or_default();
+    fs::write(boot_id_file, format!("{}-rollback\n", current.trim())).unwrap();
+}
+
+#[when(regex = r#"^the registry publishes a newer signed streaming release ([^\s]+) at security version (\d+) on "([^"]+)" with streamVerification type "([^"]+)" and matching digest$"#)]
+fn publish_newer_streaming_release(
+    w: &mut AgentWorld,
+    version: String,
+    sec_ver: u64,
+    repo_and_tag: String,
+    sv_type: String,
+) {
+    let sk = w.signing_key();
+    let (repo, tag) = repo_and_tag.split_once(':').unwrap();
+    let fw_bytes = format!("OTACI-AGENT-BUNDLE-{version}-sec-{sec_ver}").into_bytes();
+    let expected_digest = sha256_digest(&fw_bytes[..16]);
+    let (bytes, digest) = w
+        .registry
+        .as_ref()
+        .unwrap()
+        .seed_release_with_stream(
+            repo,
+            tag,
+            &version,
+            sec_ver,
+            &sk,
+            "release-key-2026",
+            Some(StreamVerification {
+                kind: sv_type,
+                digest: expected_digest,
+            }),
+        );
+    w.firmware_bytes = bytes;
+    w.firmware_digest = digest;
+}
+
+#[then(regex = r#"^fake rugix-ctrl received --reboot set, --boot-group "([^"]+)", and matching --bundle-hash and fetched the first (\d+) bytes$"#)]
+fn assert_fake_rugix_install(w: &mut AgentWorld, expected_group: String, count: usize) {
+    let state_dir = w.rugix_state_dir.as_ref().unwrap();
+    let args = fs::read_to_string(state_dir.join("install_args")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    let expected_hash = sha256_digest(&w.firmware_bytes[..count]);
+    assert!(
+        lines.windows(2).any(|w| w == ["--reboot", "set"]),
+        "expected --reboot set in args: {lines:?}"
+    );
+    assert!(
+        lines
+            .windows(2)
+            .any(|w| w == ["--boot-group", expected_group.as_str()]),
+        "expected --boot-group {expected_group} in args: {lines:?}"
+    );
+    assert!(
+        lines
+            .windows(2)
+            .any(|w| w == ["--bundle-hash", expected_hash.as_str()]),
+        "expected --bundle-hash {expected_hash} in args: {lines:?}"
+    );
+    let fetched = fs::read(state_dir.join("fetched.bin")).unwrap();
+    assert_eq!(fetched, &w.firmware_bytes[..count]);
+}
+
+#[then("fake rugix-ctrl committed the update")]
+fn assert_rugix_committed(w: &mut AgentWorld) {
+    let state_dir = w.rugix_state_dir.as_ref().unwrap();
+    assert!(
+        state_dir.join("commit").exists(),
+        "expected rugix-ctrl system commit to be called"
+    );
+}
+
+#[then("fake rugix-ctrl did not commit the update")]
+fn assert_rugix_not_committed(w: &mut AgentWorld) {
+    let state_dir = w.rugix_state_dir.as_ref().unwrap();
+    assert!(
+        !state_dir.join("commit").exists(),
+        "rugix-ctrl system commit must not be called on rollback"
+    );
+}
+
+#[then("fake rugix-ctrl rebooted back to default group without committing")]
+fn assert_rugix_rebooted_no_commit(w: &mut AgentWorld) {
+    let state_dir = w.rugix_state_dir.as_ref().unwrap();
+    assert!(
+        state_dir.join("reboot").exists(),
+        "expected rugix-ctrl system reboot to be called on mark_bad"
+    );
+    assert!(
+        !state_dir.join("commit").exists(),
+        "rugix-ctrl system commit must not be called on failed healthcheck"
     );
 }
 
