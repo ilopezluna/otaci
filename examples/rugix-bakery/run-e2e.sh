@@ -98,10 +98,21 @@ echo "==> 3. Bake base VM image (otaci-v1) and update bundle (otaci-v2)"
 (
     cd "$SCRIPT_DIR"
     ./run-bakery bake image --param-file .e2e-params.toml otaci-v1
-    ./run-bakery bake bundle --param-file .e2e-params.toml otaci-v2
+    ./run-bakery bake bundle --disable-compression --param-file .e2e-params.toml otaci-v2
 )
 
-cat > "$WORK/sbom.cdx.json" <<'EOF'
+# Bakery runs as root inside Docker and may create mode-0600 artifacts; make them host-readable.
+docker run --rm --entrypoint chmod \
+    -v "${SCRIPT_DIR}/build:/build" \
+    "${RUGIX_BAKERY_IMAGE:-ghcr.io/rugix/rugix-bakery:${RUGIX_VERSION:-v0.9.6}}" \
+    -R a+rX /build
+
+if [ -f "${SCRIPT_DIR}/build/otaci-v2/sbom.cdx.json" ]; then
+    SBOM_FILE="${SCRIPT_DIR}/build/otaci-v2/sbom.cdx.json"
+    echo "    using Rugix Bakery CycloneDX SBOM: ${SBOM_FILE}"
+else
+    SBOM_FILE="$WORK/sbom.cdx.json"
+    cat > "$SBOM_FILE" <<'EOF'
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
@@ -118,6 +129,7 @@ cat > "$WORK/sbom.cdx.json" <<'EOF'
   ]
 }
 EOF
+fi
 
 echo "==> 4. Compute Rugix bundle header hash"
 BUNDLE_HASH="$(cd "$SCRIPT_DIR" && ./run-bakery bundler hash build/otaci-v2/system.rugixb | tr -d '\r\n')"
@@ -155,7 +167,7 @@ VM_REF="10.0.2.2:${ZOT_PORT}/otaci/rugix-demo:stable"
     --firmware "${SCRIPT_DIR}/build/otaci-v2/system.rugixb" \
     --media-type application/vnd.rugix.bundle \
     --updater rugix \
-    --sbom "$WORK/sbom.cdx.json" \
+    --sbom "$SBOM_FILE" \
     --key "$WORK/keys/release-key-2026.key" \
     --key-id release-key-2026 \
     --version 2.0.0 \
