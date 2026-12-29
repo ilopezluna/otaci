@@ -522,6 +522,7 @@ fn setup_fake_rugix_ctrl(w: &mut AgentWorld, active_group: String) {
 set -eu
 STATE_DIR="{}"
 BOOT_ID_FILE="{}"
+AGENT_STATE_FILE="{}"
 if [ "$1" = "system" ] && [ "$2" = "info" ]; then
   ACTIVE=$(cat "$STATE_DIR/active")
   DEFAULT=$(cat "$STATE_DIR/default")
@@ -534,6 +535,10 @@ if [ "$1" = "system" ] && [ "$2" = "commit" ]; then
   exit 0
 fi
 if [ "$1" = "system" ] && [ "$2" = "reboot" ]; then
+  if ! grep -q '"failed_digest": "sha256:' "$AGENT_STATE_FILE"; then
+    echo "state.json missing persisted failed_digest before system reboot" >&2
+    exit 1
+  fi
   cp "$STATE_DIR/default" "$STATE_DIR/active"
   rm -f "$STATE_DIR/try_next"
   echo "boot-rebooted" > "$BOOT_ID_FILE"
@@ -613,7 +618,8 @@ echo "unexpected rugix-ctrl args: $*" >&2
 exit 1
 "#,
         state_dir.display(),
-        boot_id_file.display()
+        boot_id_file.display(),
+        w.state_file.display()
     );
 
     let script_path = bin_dir.join("rugix-ctrl");
