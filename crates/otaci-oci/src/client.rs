@@ -388,7 +388,11 @@ impl OciClient {
                 }
             })
             .await?;
-        let resp = ensure_success_with_body(resp).await?;
+        let resp = if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            resp
+        } else {
+            ensure_success_with_body(resp).await?
+        };
         Ok(BlobResponse::from_response(resp))
     }
 

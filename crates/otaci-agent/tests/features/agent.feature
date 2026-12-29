@@ -106,7 +106,7 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     And state.json has a pending update for security version 14
 
   Scenario: Streaming install verifies DSSE before handoff and fetches only a byte range via local proxy
-    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and digest "sha512-256:deadbeef"
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and matching digest
     And an agent workspace with trusted keyring at initial security version 14
     And mock updater streaming mode is enabled
     When I run otaci-agent --once
@@ -115,6 +115,26 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     And zero full firmware blobs were downloaded from the registry
     And at least 1 Range request was served for the firmware blob
     And mock updater slot-b contains the first 16 bytes of the firmware bundle and last action is "install_stream"
+
+  Scenario: Streaming release falls back to staged install when updater does not support streaming
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and matching digest
+    And an agent workspace with trusted keyring at initial security version 14
+    When I run otaci-agent --once
+    Then the agent exits successfully
+    And state.json has a pending update for security version 15
+    And exactly 1 full firmware blob was downloaded from the registry
+    And mock updater slot-b contains the firmware bundle and active slot is still "slot-a"
+    And mock updater active slot is "slot-a" and last action is "install"
+
+  Scenario: Failed streaming install leaves no pending update or current digest change
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and digest "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    And an agent workspace with trusted keyring at initial security version 14
+    And mock updater streaming mode is enabled
+    When I run otaci-agent --once
+    Then the agent exits with an error
+    And mock updater has 0 installs
+    And state.json has current security version 14 and no pending update
+    And state.json current digest is null
 
   Scenario: Streaming release with downgrade is rejected before starting proxy or fetching firmware blob
     Given a mock OCI registry with a signed streaming release v1.3.0 at security version 13 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and digest "sha512-256:deadbeef"

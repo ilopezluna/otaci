@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use otaci_core::StreamVerification;
+use otaci_core::{StreamVerification, verify_sha256_digest};
 use serde::{Deserialize, Serialize};
 
 use crate::state::AgentError;
@@ -18,6 +18,14 @@ pub trait Updater: Send + Sync {
     fn boot_id(&self) -> Result<String, AgentError>;
     fn active_slot(&self) -> Result<String, AgentError>;
     fn install(&self, bundle_path: &Path) -> Result<String, AgentError>;
+    /// Whether this updater supports streaming/delta installation for `verification_type`.
+    fn supports_stream(&self, _verification_type: &str) -> bool {
+        false
+    }
+    /// Install a firmware payload streamed via the loopback HTTP Range proxy.
+    ///
+    /// Implementations MUST verify the streamed payload against `source.verification.digest`
+    /// before committing the target slot.
     fn install_stream(&self, _source: &StreamSource<'_>) -> Option<Result<String, AgentError>> {
         None
     }
@@ -132,6 +140,11 @@ impl Updater for MockUpdater {
         Ok(inactive.to_string())
     }
 
+    fn supports_stream(&self, verification_type: &str) -> bool {
+        self.load_slots()
+            .is_ok_and(|s| s.stream_mode && verification_type == "rugix-bundle-hash")
+    }
+
     fn install_stream(&self, source: &StreamSource<'_>) -> Option<Result<String, AgentError>> {
         let mut slots = match self.load_slots() {
             Ok(s) => s,
@@ -145,6 +158,7 @@ impl Updater for MockUpdater {
                 return Err("empty streamVerification metadata".into());
             }
             let body = fetch_http_range(source.url, "bytes=0-15")?;
+            verify_sha256_digest(&body, &source.verification.digest)?;
             let inactive = if slots.active_slot == "slot-a" {
                 "slot-b"
             } else {

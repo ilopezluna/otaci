@@ -63,3 +63,5 @@ Feature: OTACI OCI 1.1 HTTP Client
     Then the blob HEAD response has status 200 and full Content-Length and Accept-Ranges "bytes"
     When I GET the firmware blob with Range "bytes=0-15"
     Then the blob Range response has status 206 and exact bytes 0..16 and matching Content-Range
+    When I GET the firmware blob with Range "bytes=9999-10010"
+    Then the blob Range response has status 416 and unsatisfiable Content-Range

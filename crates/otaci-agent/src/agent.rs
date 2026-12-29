@@ -164,8 +164,13 @@ pub async fn run_once(
         .ok_or(otaci_core::Error::EmptyLayers)?;
 
     let install_boot_id = updater.boot_id()?;
-    let streamed_slot = if let Some(sv) = config.stream_verification.clone() {
-        let proxy = RangeProxy::start(client.clone(), image.clone(), fw_layer.digest.clone()).await?;
+    let streamed_slot = if let Some(sv) = config
+        .stream_verification
+        .clone()
+        .filter(|sv| updater.supports_stream(&sv.kind))
+    {
+        let proxy =
+            RangeProxy::start(client.clone(), image.clone(), fw_layer.digest.clone()).await?;
         let proxy_url = proxy.url();
         let updater_clone = Arc::clone(updater);
         let res = tokio::task::spawn_blocking(move || {

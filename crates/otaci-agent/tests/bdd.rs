@@ -12,7 +12,7 @@ use common::MockRegistry;
 use cucumber::{World, given, then, when};
 use otaci_core::{
     DSSE_ENVELOPE_MEDIA_TYPE, Descriptor, OCI_IMAGE_MANIFEST_MEDIA_TYPE, SigningKey,
-    StreamVerification,
+    StreamVerification, sha256_digest,
 };
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -132,6 +132,19 @@ async fn seed_registry(w: &mut AgentWorld, version: String, sec_ver: u64, repo_a
     w.firmware_digest = digest;
 }
 
+#[given(regex = r#"^a mock OCI registry with a signed streaming release ([^\s]+) at security version (\d+) on "([^"]+)" with streamVerification type "([^"]+)" and matching digest$"#)]
+async fn seed_streaming_registry_matching(
+    w: &mut AgentWorld,
+    version: String,
+    sec_ver: u64,
+    repo_and_tag: String,
+    sv_type: String,
+) {
+    let fw_bytes = format!("OTACI-AGENT-BUNDLE-{version}-sec-{sec_ver}").into_bytes();
+    let expected_digest = sha256_digest(&fw_bytes[..16]);
+    seed_streaming_registry(w, version, sec_ver, repo_and_tag, sv_type, expected_digest).await;
+}
+
 #[given(regex = r#"^a mock OCI registry with a signed streaming release ([^\s]+) at security version (\d+) on "([^"]+)" with streamVerification type "([^"]+)" and digest "([^"]+)"$"#)]
 async fn seed_streaming_registry(
     w: &mut AgentWorld,
@@ -202,6 +215,17 @@ fn assert_zero_full_fw_gets(w: &mut AgentWorld) {
         .copied()
         .unwrap_or(0);
     assert_eq!(full, 0, "expected 0 full firmware blob GETs, got {full}");
+}
+
+#[then(regex = r#"^exactly (\d+) full firmware blob was downloaded from the registry$"#)]
+fn assert_exact_full_fw_gets(w: &mut AgentWorld, expected: usize) {
+    let st = w.registry.as_ref().unwrap().state.lock().unwrap();
+    let full = st
+        .blob_full_gets
+        .get(&w.firmware_digest)
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(full, expected, "expected {expected} full firmware blob GETs, got {full}");
 }
 
 #[then(regex = r#"^at least (\d+) Range request was served for the firmware blob$"#)]

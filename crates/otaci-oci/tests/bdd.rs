@@ -478,6 +478,14 @@ fn assert_blob_range(w: &mut OciWorld, status: u16, start: usize, end_excl: usiz
     assert_eq!(content_range.as_deref(), Some(expected_cr.as_str()));
 }
 
+#[then(regex = r#"^the blob Range response has status (\d+) and unsatisfiable Content-Range$"#)]
+fn assert_blob_range_unsatisfiable(w: &mut OciWorld, status: u16) {
+    let (actual_status, content_range, _) = w.blob_range_result.as_ref().unwrap();
+    assert_eq!(*actual_status, status);
+    let expected_cr = format!("bytes */{}", w.firmware_blob.len());
+    assert_eq!(content_range.as_deref(), Some(expected_cr.as_str()));
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     OciWorld::cucumber()
