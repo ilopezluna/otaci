@@ -155,7 +155,7 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     And zero firmware blob requests of any kind hit the registry
 
   Scenario: Rugix updater streams via local Range proxy and commits after reboot
-    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and digest "sha512-256:deadbeef"
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and matching digest
     And an agent workspace with trusted keyring at initial security version 14
     And a fake rugix-ctrl binary on PATH with active group "a"
     When I run otaci-agent --once with rugix updater
@@ -163,15 +163,15 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     And state.json has a pending update for security version 15
     And zero full firmware blobs were downloaded from the registry
     And at least 1 Range request was served for the firmware blob
-    And fake rugix-ctrl received --reboot no and --bundle-hash "sha512-256:deadbeef" and fetched the first 16 bytes
-    When the device reboots into rugix group "b"
+    And fake rugix-ctrl received --reboot set, --boot-group "b", and matching --bundle-hash and fetched the first 16 bytes
+    When the Rugix device reboots
     And I run otaci-agent --once with rugix updater and healthcheck "true"
     Then the agent exits successfully
     And state.json has current security version 15 and no pending update
     And fake rugix-ctrl committed the update
 
   Scenario: Rugix updater rollback does not call system commit
-    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and digest "sha512-256:deadbeef"
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and matching digest
     And an agent workspace with trusted keyring at initial security version 14
     And a fake rugix-ctrl binary on PATH with active group "a"
     When I run otaci-agent --once with rugix updater
@@ -181,3 +181,32 @@ Feature: OTACI Embedded Linux Reference OTA Agent
     Then the agent exits with an error
     And state.json has current security version 14 and no pending update
     And fake rugix-ctrl did not commit the update
+
+  Scenario: Rugix updater rejects mismatched bundle-hash during streaming install
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and digest "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    And an agent workspace with trusted keyring at initial security version 14
+    And a fake rugix-ctrl binary on PATH with active group "a"
+    When I run otaci-agent --once with rugix updater
+    Then the agent exits with an error
+    And state.json has current security version 14 and no pending update
+
+  Scenario: Rugix updater reboots back to default group on failed healthcheck so a newer release can install
+    Given a mock OCI registry with a signed streaming release v1.5.0 at security version 15 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and matching digest
+    And an agent workspace with trusted keyring at initial security version 14
+    And a fake rugix-ctrl binary on PATH with active group "a"
+    When I run otaci-agent --once with rugix updater
+    Then the agent exits successfully
+    When the Rugix device reboots
+    And I run otaci-agent --once with rugix updater and healthcheck "false"
+    Then the agent exits with an error
+    And state.json has current security version 14 and no pending update
+    And fake rugix-ctrl rebooted back to default group without committing
+    When the registry publishes a newer signed streaming release v1.6.0 at security version 16 on "acme/gateway-x1:stable" with streamVerification type "rugix-bundle-hash" and matching digest
+    And I run otaci-agent --once with rugix updater
+    Then the agent exits successfully
+    And state.json has a pending update for security version 16
+    When the Rugix device reboots
+    And I run otaci-agent --once with rugix updater and healthcheck "true"
+    Then the agent exits successfully
+    And state.json has current security version 16 and no pending update
+    And fake rugix-ctrl committed the update

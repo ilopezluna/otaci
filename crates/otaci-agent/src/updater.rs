@@ -343,13 +343,13 @@ pub struct RugixUpdater {
 
 impl RugixUpdater {
     pub fn new() -> Self {
+        let bin = std::env::var_os("OTACI_RUGIX_CTRL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("rugix-ctrl"));
         let boot_id_path = std::env::var_os("OTACI_BOOT_ID_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/proc/sys/kernel/random/boot_id"));
-        Self {
-            bin: PathBuf::from("rugix-ctrl"),
-            boot_id_path,
-        }
+        Self { bin, boot_id_path }
     }
 
     #[cfg(test)]
@@ -389,6 +389,8 @@ impl RugixUpdater {
 }
 
 /// Extract `(active_group, inactive_group)` from `rugix-ctrl system info` JSON.
+///
+/// Requires an unambiguous A/B layout with exactly one inactive boot group.
 fn parse_rugix_groups(json: &[u8]) -> Result<(String, String), AgentError> {
     let v: serde_json::Value = serde_json::from_slice(json)?;
     let boot = v
@@ -403,10 +405,16 @@ fn parse_rugix_groups(json: &[u8]) -> Result<(String, String), AgentError> {
         .get("groups")
         .and_then(|g| g.as_object())
         .ok_or("rugix-ctrl system info JSON missing 'boot.groups' object")?;
-    let inactive = groups
-        .keys()
-        .find(|k| k.as_str() != active)
+    let mut inactive_candidates = groups.keys().filter(|k| k.as_str() != active);
+    let inactive = inactive_candidates
+        .next()
         .ok_or("rugix-ctrl system info JSON has no inactive boot group")?;
+    if inactive_candidates.next().is_some() {
+        return Err(
+            "rugix-ctrl system info JSON has more than one inactive boot group; cannot infer target group"
+                .into(),
+        );
+    }
     Ok((active.to_string(), inactive.clone()))
 }
 
@@ -429,13 +437,15 @@ impl Updater for RugixUpdater {
         }
         Some((|| {
             let (_, target_group) = self.query_groups()?;
-            // `--reboot no` lets otaci-agent shut down the loopback proxy and persist
-            // pending_update to state.json atomically before a reboot occurs.
+            // `--reboot set` schedules the trial boot without rebooting immediately, so
+            // otaci-agent can shut down the loopback proxy and persist pending_update first.
             self.run(&[
                 "update",
                 "install",
                 "--reboot",
-                "no",
+                "set",
+                "--boot-group",
+                &target_group,
                 "--bundle-hash",
                 &source.verification.digest,
                 source.url,
@@ -449,7 +459,15 @@ impl Updater for RugixUpdater {
         let path_str = bundle_path
             .to_str()
             .ok_or("bundle path is not valid UTF-8")?;
-        self.run(&["update", "install", "--reboot", "no", path_str])?;
+        self.run(&[
+            "update",
+            "install",
+            "--reboot",
+            "set",
+            "--boot-group",
+            &target_group,
+            path_str,
+        ])?;
         Ok(target_group)
     }
 
@@ -458,10 +476,9 @@ impl Updater for RugixUpdater {
     }
 
     fn mark_bad(&self) -> Result<(), AgentError> {
-        // Rugix keeps trial boots uncommitted until `rugix-ctrl system commit` is invoked,
-        // so rebooting automatically falls back to the previous default group without
-        // forcing a hard reboot inside the updater.
-        Ok(())
+        // Reboot back into the committed default group so the unhealthy version stops
+        // running and Rugix exits the uncommitted trial state (which blocks new installs).
+        self.run(&["system", "reboot"])
     }
 }
 
@@ -554,6 +571,17 @@ mod tests {
             "boot": {
                 "activeGroup": "a",
                 "groups": {"a": {}}
+            }
+        }"#;
+        assert!(parse_rugix_groups(sample).is_err());
+    }
+
+    #[test]
+    fn fails_when_rugix_has_more_than_two_groups() {
+        let sample = br#"{
+            "boot": {
+                "activeGroup": "a",
+                "groups": {"a": {}, "b": {}, "recovery": {}}
             }
         }"#;
         assert!(parse_rugix_groups(sample).is_err());

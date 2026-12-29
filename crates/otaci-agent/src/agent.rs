@@ -77,10 +77,11 @@ pub async fn run_once(
             );
             return Ok(());
         } else {
-            updater.mark_bad()?;
+            // Persist rollback state before invoking mark_bad(), which may trigger a reboot (e.g. Rugix).
             state.pending_update = None;
             state.failed_digest = Some(pending.digest.clone());
             state.save_atomic(&cfg.state_file)?;
+            updater.mark_bad()?;
             return Err(format!(
                 "post-reboot healthcheck failed (registry_ok={registry_ok}, health_ok={health_ok}); marked slot bad"
             )
