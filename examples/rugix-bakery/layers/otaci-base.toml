@@ -9,3 +9,7 @@ recipes = [
 
 [parameters."core/rugix-ctrl"]
 version = "container"
+
+[parameters."core/debian-grub-setup"]
+with_firmware = false
+with_nonfree = false

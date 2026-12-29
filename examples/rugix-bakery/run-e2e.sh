@@ -187,7 +187,7 @@ VM_REF="10.0.2.2:${ZOT_PORT}/otaci/rugix-demo:stable"
     --min-security-version 2
 
 echo "==> 6. Boot Rugix VM in QEMU"
-qemu-img create -f qcow2 -b "${SCRIPT_DIR}/build/otaci-v1/system.img" -F raw "$WORK/vm.qcow2" 8G >/dev/null
+qemu-img create -f qcow2 -b "${SCRIPT_DIR}/build/otaci-v1/system.img" -F raw "$WORK/vm.qcow2" 16G >/dev/null
 cp "$OVMF_VARS_SRC" "$WORK/ovmf-vars.fd"
 chmod u+w "$WORK/ovmf-vars.fd"
 
