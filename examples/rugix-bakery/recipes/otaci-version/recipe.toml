@@ -1,0 +1,4 @@
+description = "Write /etc/otaci/version marker"
+
+[parameters.version]
+default = "1.0.0"

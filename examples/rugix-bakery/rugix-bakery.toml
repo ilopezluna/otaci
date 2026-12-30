@@ -1,0 +1,9 @@
+[systems.otaci-v1]
+layer = "otaci-v1"
+architecture = "amd64"
+target = "generic-grub-efi"
+
+[systems.otaci-v2]
+layer = "otaci-v2"
+architecture = "amd64"
+target = "generic-grub-efi"

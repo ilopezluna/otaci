@@ -1,0 +1,5 @@
+build/
+.rugix/
+.e2e-params.toml
+recipes/otaci-demo/files/otaci-agent
+recipes/otaci-demo/files/keyring.json

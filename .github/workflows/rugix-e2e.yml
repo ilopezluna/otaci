@@ -1,0 +1,53 @@
+name: Rugix Bakery VM E2E
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/rugix-bakery/**'
+      - 'crates/otaci-agent/**'
+      - 'crates/otaci-oci/**'
+      - '.github/workflows/rugix-e2e.yml'
+  pull_request:
+    paths:
+      - 'examples/rugix-bakery/**'
+      - 'crates/otaci-agent/**'
+      - 'crates/otaci-oci/**'
+      - '.github/workflows/rugix-e2e.yml'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rugix-e2e:
+    name: Rugix Bakery Streaming OTA VM E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      zot:
+        image: ghcr.io/project-zot/zot-linux-amd64:v2.1.24
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install QEMU, OVMF, and jq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf jq
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+
+      - name: Build otaci and otaci-agent
+        run: cargo build --release -p otaci-cli -p otaci-agent
+
+      - name: Run Rugix Bakery VM E2E test
+        env:
+          REGISTRY_URL: http://127.0.0.1:5000
+          OTACI_BIN: ${{ github.workspace }}/target/release/otaci
+          OTACI_AGENT_BIN: ${{ github.workspace }}/target/release/otaci-agent
+        run: ./examples/rugix-bakery/run-e2e.sh
